@@ -40,6 +40,9 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 ### 6. Live Rovo Chat (`MeterTrace Reviewer`) Invoking Forge MCP Tools on `GRID-5`
 ![Live Rovo MCP what-if comparison returning FAILED to PASSED on GRID-5](docs/screenshots/06-metertrace-rovo-mcp-live.png)
 
+### 7. Atlassian Studio Tools Registry — `MeterTrace` Forge & MCP Tools Live
+![MeterTrace tools registered live inside Atlassian Studio Tools](docs/screenshots/07-metertrace-studio-mcp-tools.png)
+
 ---
 
 ## Architecture & Atlassian Capabilities
@@ -66,7 +69,7 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ## Judge Quick-Start & Testing Instructions
 
-- **Official Forge Installation Link (Jira Cloud, Production `v2.0.0`, Runs on Atlassian Eligible):**  
+- **Official Forge Installation Link (Jira Cloud, Production `v2.1.0`, Runs on Atlassian Eligible):**  
   [Install MeterTrace on Jira Cloud](https://developer.atlassian.com/console/install/dcd8ed06-0f47-47fb-9cb2-2707461a9d68?signature=AYABeLDvfKPvUjuSxzflQK%2FVJNUAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBqoQCJ3SKyt0Z18phvIVOiQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDIuio8%2FMzAklzFw6twIBEIA7WDqIszhtQk4L6zq%2BJz7YPJ23HhvdzdqjfJO1FmhiTTLKSRID80xlKBt%2BuHUw7D9KB%2F3hWinrl0W2nbkAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGMzwowUlz%2Fc%2FzK0xCqK3o9AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMMGEeLb%2FGE%2FckAZ3zAgEQgDsyAEGt90Xj2pxgvXeTehmuhMcxVsOZQw1WsrIEiyCKe6KZBT73TelDk4eQ9xisBnlNf1T5SIKIDvucdgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAQrLn6A0o90VX%2FLtuBmjTxQAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAx1tpC%2B7UriED7pAwwCARCAO01ajN5PQN%2FKk0GhwNyLEWNBgTgRfCx5Ai9kM%2FDmJpjUijQw%2FwsF9OU6Q02FkP1eGCdXDahudwTpPGshAgAAAAAMAAAQAAAAAAAAAAAAAAAAAE2r8ebXqXb%2BUdeA5xweOwD%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJKvPbitN5ouXGRdAmN6ccP%2BmyeYnfGMGuP8zamEvk5uY18Sy0qDbVAgBpUnt0e37dt59ylhdZPsCaVw3%2BblOKtjyM%3D&product=jira)
 - **Privacy Policy:** [PRIVACY.md](./PRIVACY.md) (Zero external egress; no personal data stored)
 
