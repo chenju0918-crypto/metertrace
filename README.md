@@ -20,19 +20,25 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ---
 
-## Live Screenshots (Production Jira Cloud + Rovo MCP)
+## Live Screenshots (Production Jira Cloud v2.1.0 + Rovo MCP)
 
-### 1. Jira Global Page — Cutover Verification & Revision Tracking
+### 1. Jira Global Page — Cutover Verification & Settlement Release Gate Sidebar
 ![MeterTrace Global Page running live on Jira Cloud](docs/screenshots/01-metertrace-global-page-live.png)
 
-### 2. Jira Issue Panel + Live Rovo MCP Agent (`MeterTrace Reviewer`)
-![MeterTrace Issue Panel bound to GRID-1 alongside live Rovo MCP simulation](docs/screenshots/02-metertrace-jira-panel-and-rovo-mcp.png)
+### 2. Automatic Context Extraction from the Jira Work Order (with Sentence Provenance)
+![MeterTrace reading meter, registers, cutover timestamps and CSV attachment straight from GRID-5](docs/screenshots/02-metertrace-work-order-context-extraction.png)
 
-### 3. Automatic Stale Verification Trigger (`avi:jira:updated:issue`)
-![Automatic stale verification banner triggered when GRID-1 transitions to In Progress](docs/screenshots/03-metertrace-stale-trigger-live.png)
+### 3. Settlement Release Gate (`BLOCKED` / `STALE` / `CLEAR`) on Live Jira Issue
+![MeterTrace Issue Panel bound to GRID-5 with BLOCKED settlement release gate](docs/screenshots/03-metertrace-settlement-release-gate.png)
 
-### 4. Structured ADF Verification Evidence Comment Written Back to Jira
-![Structured ADF verification comment posted to GRID-1](docs/screenshots/04-metertrace-jira-adf-comment.png)
+### 4. Portfolio-Wide JQL Search (`meterTraceGate = BLOCKED`)
+![Native Jira JQL search returning blocked work orders across the site](docs/screenshots/04-metertrace-jql-blocked-gate.png)
+
+### 5. Automatic Stale Verification Trigger (`avi:jira:updated:issue`)
+![Automatic stale verification banner triggered when GRID-5 transitions to In Progress](docs/screenshots/05-metertrace-stale-trigger-live.png)
+
+### 6. Live Rovo Chat (`MeterTrace Reviewer`) Invoking Forge MCP Tools on `GRID-5`
+![Live Rovo MCP what-if comparison returning FAILED to PASSED on GRID-5](docs/screenshots/06-metertrace-rovo-mcp-live.png)
 
 ---
 
