@@ -20,6 +20,22 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ---
 
+## Live Screenshots (Production Jira Cloud + Rovo MCP)
+
+### 1. Jira Global Page — Cutover Verification & Revision Tracking
+![MeterTrace Global Page running live on Jira Cloud](docs/screenshots/01-metertrace-global-page-live.png)
+
+### 2. Jira Issue Panel + Live Rovo MCP Agent (`MeterTrace Reviewer`)
+![MeterTrace Issue Panel bound to GRID-1 alongside live Rovo MCP simulation](docs/screenshots/02-metertrace-jira-panel-and-rovo-mcp.png)
+
+### 3. Automatic Stale Verification Trigger (`avi:jira:updated:issue`)
+![Automatic stale verification banner triggered when GRID-1 transitions to In Progress](docs/screenshots/03-metertrace-stale-trigger-live.png)
+
+### 4. Structured ADF Verification Evidence Comment Written Back to Jira
+![Structured ADF verification comment posted to GRID-1](docs/screenshots/04-metertrace-jira-adf-comment.png)
+
+---
+
 ## Architecture & Atlassian Capabilities
 
 - **Forge Custom UI (`jira:globalPage` + `jira:issuePanel`)**: Shared React + TypeScript interface rendered under **Apps → MeterTrace** (for immediate empty-site evaluation via one-click sample review) and directly on any Jira issue.
@@ -41,6 +57,10 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 ---
 
 ## Judge Quick-Start & Testing Instructions
+
+- **Official Forge Installation Link (Jira Cloud, Production `v2.0.0`, Runs on Atlassian Eligible):**  
+  [Install MeterTrace on Jira Cloud](https://developer.atlassian.com/console/install/dcd8ed06-0f47-47fb-9cb2-2707461a9d68?signature=AYABeLDvfKPvUjuSxzflQK%2FVJNUAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBqoQCJ3SKyt0Z18phvIVOiQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDIuio8%2FMzAklzFw6twIBEIA7WDqIszhtQk4L6zq%2BJz7YPJ23HhvdzdqjfJO1FmhiTTLKSRID80xlKBt%2BuHUw7D9KB%2F3hWinrl0W2nbkAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgGMzwowUlz%2Fc%2FzK0xCqK3o9AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMMGEeLb%2FGE%2FckAZ3zAgEQgDsyAEGt90Xj2pxgvXeTehmuhMcxVsOZQw1WsrIEiyCKe6KZBT73TelDk4eQ9xisBnlNf1T5SIKIDvucdgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAQrLn6A0o90VX%2FLtuBmjTxQAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAx1tpC%2B7UriED7pAwwCARCAO01ajN5PQN%2FKk0GhwNyLEWNBgTgRfCx5Ai9kM%2FDmJpjUijQw%2FwsF9OU6Q02FkP1eGCdXDahudwTpPGshAgAAAAAMAAAQAAAAAAAAAAAAAAAAAE2r8ebXqXb%2BUdeA5xweOwD%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJKvPbitN5ouXGRdAmN6ccP%2BmyeYnfGMGuP8zamEvk5uY18Sy0qDbVAgBpUnt0e37dt59ylhdZPsCaVw3%2BblOKtjyM%3D&product=jira)
+- **Privacy Policy:** [PRIVACY.md](./PRIVACY.md) (Zero external egress; no personal data stored)
 
 ### 1. 30-Second Sample Walkthrough (Works on an Empty Jira Site)
 1. Install the app on your Jira Cloud test site using the submitted Forge installation link.
