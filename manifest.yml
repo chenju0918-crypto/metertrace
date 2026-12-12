@@ -1,0 +1,128 @@
+app:
+  id: ari:cloud:ecosystem::app/dcd8ed06-0f47-47fb-9cb2-2707461a9d68
+  description: Verify electricity meter cutovers against Jira work orders and
+    interval readings.
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+
+modules:
+  jira:globalPage:
+    - key: metertrace-workbench
+      title: MeterTrace
+      resource: main-ui
+      resolver:
+        function: resolver-fn
+      icon: resource:icons;metertrace-icon.svg
+
+  jira:issuePanel:
+    - key: metertrace-issue-panel
+      title: MeterTrace Verification
+      resource: main-ui
+      resolver:
+        function: resolver-fn
+      viewportSize: large
+      icon: resource:icons;metertrace-icon.svg
+
+  action:
+    - key: review-meter-change
+      name: Review meter change cutover
+      function: review-meter-fn
+      actionVerb: GET
+      description: Inspect the saved MeterTrace cutover verification verdict, total Wh
+        delta, misassigned intervals, and input digest for a Jira issue key or
+        SAMPLE.
+      inputs:
+        issueKey:
+          title: Jira Issue Key or SAMPLE
+          type: string
+          required: false
+          description: Jira issue key (e.g. ENG-42) or SAMPLE to inspect the installation
+            sample review.
+
+    - key: compare-cutover-boundary
+      name: Compare meter cutover boundary
+      function: compare-cutover-fn
+      actionVerb: GET
+      description: Simulate changing the proposed register effective timestamp
+        (ISO-8601 with explicit UTC offset) without altering saved review state.
+      inputs:
+        issueKey:
+          title: Jira Issue Key or SAMPLE
+          type: string
+          required: false
+          description: Jira issue key (e.g. ENG-42) or SAMPLE.
+        proposedCutoverIso:
+          title: Proposed Effective Timestamp
+          type: string
+          required: true
+          description: ISO-8601 timestamp with explicit UTC offset, such as
+            2026-12-10T10:15:00Z.
+
+  rovo:mcp:
+    - key: metertrace-mcp
+      name: MeterTrace MCP Tools
+      tools:
+        - review-meter-change
+        - compare-cutover-boundary
+
+  rovo:skill:
+    - key: meter-change-audit-skill
+      source:
+        dir: skills/meter-change-audit
+      dependencies:
+        tools:
+          - review-meter-change
+          - compare-cutover-boundary
+
+  rovo:agent:
+    - key: metertrace-reviewer-agent
+      name: MeterTrace Reviewer
+      description: Metering change verification assistant that replays work-order
+        cutover timestamps and explains misassigned settlement intervals.
+      prompt: >
+        You are MeterTrace Reviewer, an electricity metering settlement audit
+        assistant. Always call review-meter-change first to inspect the current
+        verification verdict, total ledger delta, misassigned Wh, and input
+        digest. When the user tests an alternative cutover timestamp, call
+        compare-cutover-boundary. Quote exact UTC timestamps, register IDs,
+        Wh/kWh values, and warn explicitly if sourceState is
+        STALE_SOURCE_UPDATED or INSUFFICIENT_EVIDENCE.
+      conversationStarters:
+        - Check SAMPLE meter change review
+        - What if the proposed cutover changes to 2026-12-10T10:15:00Z?
+        - Explain why total kWh reconciles while intervals are misassigned
+      actions:
+        - review-meter-change
+        - compare-cutover-boundary
+      skills:
+        - meter-change-audit-skill
+
+  trigger:
+    - key: metertrace-issue-events
+      function: issue-events-fn
+      events:
+        - avi:jira:updated:issue
+        - avi:jira:deleted:issue
+
+  function:
+    - key: resolver-fn
+      handler: index.handler
+    - key: review-meter-fn
+      handler: index.reviewMeterChangeAction
+    - key: compare-cutover-fn
+      handler: index.compareCutoverBoundaryAction
+    - key: issue-events-fn
+      handler: index.onJiraIssueEvent
+
+resources:
+  - key: main-ui
+    path: frontend/dist
+  - key: icons
+    path: assets
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work

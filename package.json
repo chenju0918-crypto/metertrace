@@ -1,0 +1,23 @@
+{
+  "name": "metertrace",
+  "version": "1.0.0",
+  "description": "Verify electricity meter register cutovers against work-order timestamps and interval readings inside Jira Cloud.",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build:frontend": "npm --prefix frontend run build",
+    "build": "npm run typecheck && npm run build:frontend"
+  },
+  "dependencies": {
+    "@forge/api": "^6.0.0",
+    "@forge/kvs": "^1.0.0",
+    "@forge/resolver": "^1.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

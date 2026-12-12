@@ -1,0 +1,38 @@
+:root {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eff4f9;
+  --bg-table-hover: #f1f5f9;
+  --border-default: #cbd5e1;
+  --border-strong: #94a3b8;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #475569;
+  --accent-navy: #1e3a5f;
+  --accent-navy-hover: #162d4a;
+  --accent-action: #2563eb;
+  --accent-action-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+
+  --status-pass-fg: #166534;
+  --status-pass-bg: #dcfce7;
+  --status-pass-border: #86efac;
+
+  --status-fail-fg: #b91c1c;
+  --status-fail-bg: #fee2e2;
+  --status-fail-border: #fca5a5;
+
+  --status-warn-fg: #92400e;
+  --status-warn-bg: #fef3c7;
+  --status-warn-border: #fcd34d;
+
+  --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+
+  --shadow-subtle: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
