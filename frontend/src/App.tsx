@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, FilePlus2, FolderSearch, PlayCircle } from 'lucide-react';
+import { Activity, FilePlus2, FileText, FolderSearch, PlayCircle, ShieldAlert } from 'lucide-react';
 import { formatIntervalsAsCsv, parseIntervalCsv } from '../../src/domain/csvParser';
 import { formatKwhFromWh, MeterEvaluationInput } from '../../src/domain/meterReplayEngine';
 import { PRIMARY_SAMPLE_INPUT } from '../../src/domain/sampleData';
@@ -7,17 +7,20 @@ import {
   bootstrapApp,
   createOrOpenSampleReview,
   openIssueReview,
+  openJiraSearch,
   postIssueComment,
   recheckIssueReview,
   saveIssueReview,
   updateSampleReview,
 } from './api/forgeClient';
 import { ReviewWorkbench } from './components/ReviewWorkbench';
+import { computeReleaseGate, RELEASE_GATE_JQL } from '../../src/domain/releaseGate';
 import {
   BootstrapResponse,
   DependencyContextReport,
   JiraIssueSnapshot,
   StoredReviewRecord,
+  WorkOrderExtraction,
 } from './types';
 
 export const App: React.FC = () => {
@@ -43,6 +46,19 @@ export const App: React.FC = () => {
   const [newPropCutover, setNewPropCutover] = useState(PRIMARY_SAMPLE_INPUT.proposedCutoverIso || '');
   const [newCsv, setNewCsv] = useState(() => formatIntervalsAsCsv(PRIMARY_SAMPLE_INPUT.intervals));
   const [newFormError, setNewFormError] = useState<string | null>(null);
+  const [workOrderContext, setWorkOrderContext] = useState<WorkOrderExtraction | null>(null);
+
+  // Prefill the binding form from the Jira work order itself (summary, description, CSV attachment).
+  useEffect(() => {
+    if (!pendingIssue || !workOrderContext) return;
+    const c = workOrderContext;
+    if (c.nmiOrMeterId) setNewNmi(c.nmiOrMeterId.value);
+    if (c.oldRegisterId) setNewOldReg(c.oldRegisterId.value);
+    if (c.newRegisterId) setNewNewReg(c.newRegisterId.value);
+    if (c.authorizedCutoverIso) setNewAuthCutover(c.authorizedCutoverIso.value);
+    if (c.proposedCutoverIso) setNewPropCutover(c.proposedCutoverIso.value);
+    if (c.intervalsCsv) setNewCsv(c.intervalsCsv.csvText.trim());
+  }, [pendingIssue, workOrderContext]);
 
   const loadBootstrap = async () => {
     setLoading(true);
@@ -51,6 +67,7 @@ export const App: React.FC = () => {
       setBoot(res);
       if (res.mode === 'ISSUE_PANEL' && res.issueLookup) {
         setActiveDependencyContext(res.dependencyContext);
+        setWorkOrderContext(res.workOrderContext ?? null);
         if (res.issueLookup.ok && res.issueLookup.exists) {
           setActiveRecord(res.issueLookup.record);
           setPendingIssue(null);
@@ -140,6 +157,7 @@ export const App: React.FC = () => {
     try {
       const res = await openIssueReview(issueKey.trim());
       setActiveDependencyContext(res.dependencyContext);
+      setWorkOrderContext(res.workOrderContext ?? null);
       if (res.issueLookup && res.issueLookup.ok && res.issueLookup.exists) {
         setActiveRecord(res.issueLookup.record);
         setPendingIssue(null);
@@ -238,6 +256,29 @@ export const App: React.FC = () => {
 
   const isIssuePanel = boot?.mode === 'ISSUE_PANEL';
 
+  const gateCounts = (boot?.recentIssueReviews || []).reduce(
+    (acc, rec) => {
+      const gate = computeReleaseGate({
+        status: rec.latestEvaluation.status,
+        sourceState: rec.sourceState,
+      });
+      acc[gate] += 1;
+      return acc;
+    },
+    { BLOCKED: 0, STALE: 0, CLEAR: 0 } as Record<'BLOCKED' | 'STALE' | 'CLEAR', number>,
+  );
+
+  const contextRows: Array<{ label: string; field: WorkOrderExtraction['nmiOrMeterId'] }> =
+    workOrderContext
+      ? [
+          { label: 'Meter / NMI', field: workOrderContext.nmiOrMeterId },
+          { label: 'Outgoing register', field: workOrderContext.oldRegisterId },
+          { label: 'Incoming register', field: workOrderContext.newRegisterId },
+          { label: 'Authorized cutover', field: workOrderContext.authorizedCutoverIso },
+          { label: 'Proposed effective time', field: workOrderContext.proposedCutoverIso },
+        ]
+      : [];
+
   return (
     <div className="app-shell">
       <header className="top-bar">
@@ -335,6 +376,27 @@ export const App: React.FC = () => {
             </div>
 
             <div>
+              <h2 className="sidebar-section-title">Settlement release gate</h2>
+              <div className="gate-summary">
+                {(['BLOCKED', 'STALE', 'CLEAR'] as const).map((gate) => (
+                  <button
+                    key={gate}
+                    type="button"
+                    className={`gate-summary-row gate-${gate.toLowerCase()}`}
+                    onClick={() => void openJiraSearch(RELEASE_GATE_JQL[gate])}
+                    title={`Open Jira search: ${RELEASE_GATE_JQL[gate]}`}
+                  >
+                    <span className="gate-summary-label">{gate}</span>
+                    <span className="mono-data">{gateCounts[gate]}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="field-hint" style={{ marginTop: 6 }}>
+                Indexed for JQL: <span className="mono-data">meterTraceGate = BLOCKED</span>
+              </p>
+            </div>
+
+            <div>
               <h2 className="sidebar-section-title">
                 Jira issue reviews ({boot.recentIssueReviews.length})
               </h2>
@@ -394,6 +456,58 @@ export const App: React.FC = () => {
                 </div>
                 <span className="pill pill-jira">Linked target: {pendingIssue.key}</span>
               </div>
+
+              {workOrderContext && (
+                <div className="context-read" aria-label="Context read from Jira work order">
+                  <div className="context-read-head">
+                    <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>
+                      Read from <span className="mono-data">{pendingIssue.key}</span> — review before running
+                    </span>
+                  </div>
+                  <table className="context-table">
+                    <tbody>
+                      {contextRows.map(({ label, field }) => (
+                        <tr key={label}>
+                          <th scope="row">{label}</th>
+                          <td className="mono-data">{field ? field.value : '—'}</td>
+                          <td>
+                            {field ? (
+                              <span className="source-tag">{field.source}</span>
+                            ) : (
+                              <span className="source-tag source-missing">not in ticket</span>
+                            )}
+                          </td>
+                          <td className="context-evidence">{field ? `“${field.evidence}”` : 'Enter manually below.'}</td>
+                        </tr>
+                      ))}
+                      <tr>
+                        <th scope="row">Interval readings</th>
+                        <td className="mono-data">
+                          {workOrderContext.intervalsCsv ? workOrderContext.intervalsCsv.filename : '—'}
+                        </td>
+                        <td>
+                          {workOrderContext.intervalsCsv ? (
+                            <span className="source-tag">attachment</span>
+                          ) : (
+                            <span className="source-tag source-missing">no CSV attached</span>
+                          )}
+                        </td>
+                        <td className="context-evidence">
+                          {workOrderContext.attachmentNote ||
+                            'No interval CSV attached to this issue. Installation sample readings are prefilled; paste your meter data below.'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  {workOrderContext.missingFields.length > 0 && (
+                    <p className="field-hint context-missing">
+                      <ShieldAlert size={13} strokeWidth={1.75} aria-hidden="true" />
+                      Not found in the ticket: {workOrderContext.missingFields.join(', ')}.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <form onSubmit={handleCreateIssueBoundReview} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div className="form-grid">

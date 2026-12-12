@@ -1,11 +1,14 @@
 import { parseIntervalCsv } from '../../../src/domain/csvParser';
 import { evaluateMeterChange, MeterEvaluationInput } from '../../../src/domain/meterReplayEngine';
 import { PRIMARY_SAMPLE_INPUT, SAMPLE_PRESETS } from '../../../src/domain/sampleData';
+import { formatIntervalsAsCsv } from '../../../src/domain/csvParser';
+import { extractWorkOrderContext } from '../../../src/domain/workOrderExtractor';
 import {
   BootstrapResponse,
   DependencyContextReport,
   JiraIssueSnapshot,
   StoredReviewRecord,
+  WorkOrderExtraction,
 } from '../types';
 
 /**
@@ -196,6 +199,7 @@ export async function bootstrapApp(): Promise<BootstrapResponse> {
         ? { ok: true, exists: true, record: existing, issue: meta }
         : { ok: true, exists: false, issue: meta },
       dependencyContext: simDependencyContext(meta.key),
+      workOrderContext: existing ? null : simWorkOrderContext(meta),
       sampleReview: null,
       recentIssueReviews: [],
       presets: SAMPLE_PRESETS.map((p) => ({
@@ -214,6 +218,7 @@ export async function bootstrapApp(): Promise<BootstrapResponse> {
     siteUrl: 'https://preview.atlassian.net',
     issueLookup: null,
     dependencyContext: null,
+    workOrderContext: null,
     sampleReview: store.sampleReview,
     recentIssueReviews: Object.values(store.issueReviews).sort((a, b) =>
       b.updatedAtIso.localeCompare(a.updatedAtIso),
@@ -270,6 +275,7 @@ export async function openIssueReview(issueIdOrKey: string): Promise<{
   ok: boolean;
   issueLookup: BootstrapResponse['issueLookup'];
   dependencyContext: DependencyContextReport;
+  workOrderContext?: WorkOrderExtraction | null;
 }> {
   const bridge = await getForgeBridge();
   if (bridge) {
@@ -300,7 +306,35 @@ export async function openIssueReview(issueIdOrKey: string): Promise<{
       ? { ok: true, exists: true, record: existing, issue: meta }
       : { ok: true, exists: false, issue: meta },
     dependencyContext: simDependencyContext(meta.key),
+    workOrderContext: existing ? null : simWorkOrderContext(meta),
   };
+}
+
+function simWorkOrderContext(meta: JiraIssueSnapshot): WorkOrderExtraction {
+  return extractWorkOrderContext({
+    summary: meta.summary,
+    descriptionText:
+      'Authorized field cutover for NMI-4102938471 / MTR-8842. Outgoing register: REG-A1. Incoming register: REG-B2.\n' +
+      'Authorized work-order cutover timestamp: 2026-12-10T10:00:00Z.\n' +
+      'Proposed standing-data register effective timestamp (MDM change request CR-7731): 2026-12-10T10:30:00Z.',
+    intervalsCsv: {
+      attachmentId: 'sim-attachment',
+      filename: 'MTR-8842_interval_reads.csv',
+      csvText: formatIntervalsAsCsv(PRIMARY_SAMPLE_INPUT.intervals),
+    },
+    attachmentNote: 'Interval readings loaded from attachment MTR-8842_interval_reads.csv.',
+  });
+}
+
+/** Opens a Jira issue search for the given JQL (new tab inside Jira). */
+export async function openJiraSearch(jql: string): Promise<void> {
+  const path = `/issues/?jql=${encodeURIComponent(jql)}`;
+  const bridge = await getForgeBridge();
+  if (bridge) {
+    await bridge.router.open(path);
+    return;
+  }
+  window.open(`https://preview.atlassian.net${path}`, '_blank', 'noopener');
 }
 
 export async function saveIssueReview(params: {
@@ -336,7 +370,6 @@ export async function saveIssueReview(params: {
     dependencyContext: simDependencyContext(meta.key),
   };
 }
-
 export async function recheckIssueReview(issueIdOrKey: string) {
   const bridge = await getForgeBridge();
   if (bridge) {

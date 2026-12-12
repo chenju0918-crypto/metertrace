@@ -8,6 +8,9 @@ import {
 } from './domain/meterReplayEngine';
 import { SAMPLE_PRESETS } from './domain/sampleData';
 import { DependencyContextReport, inspectIssueDependencyContext } from './services/issueContext';
+import { WorkOrderExtraction } from './domain/workOrderExtractor';
+import { computeReleaseGate } from './domain/releaseGate';
+import { readWorkOrderContextAsUser } from './services/workOrderContext';
 import {
   createReviewStore,
   getIssueReviewAsUser,
@@ -93,6 +96,7 @@ function formatRecordForAgent(record: StoredReviewRecord) {
     jiraIssueKey: record.jiraIssueKey,
     sourceState: record.sourceState,
     staleReason: record.staleReason,
+    releaseGate: computeReleaseGate({ status: ev.status, sourceState: record.sourceState }),
     status: ev.status,
     nmiOrMeterId: record.input.nmiOrMeterId,
     oldRegisterId: record.input.oldRegisterId,
@@ -129,8 +133,16 @@ function formatRecordForAgent(record: StoredReviewRecord) {
 export function createMeterTraceRuntime(deps: {
   store: ReviewStoreApi;
   inspectDependencies: (issueIdOrKey: string) => Promise<DependencyContextReport>;
+  readWorkOrderContext?: (issueIdOrKey: string) => Promise<WorkOrderExtraction | null>;
 }) {
   const resolver = new Resolver();
+
+  async function contextIfUnreviewed(
+    lookup: Awaited<ReturnType<ReviewStoreApi['getIssueReviewAsUser']>>,
+  ): Promise<WorkOrderExtraction | null> {
+    if (!deps.readWorkOrderContext || !lookup.ok || lookup.exists) return null;
+    return deps.readWorkOrderContext(lookup.issue.id);
+  }
 
   resolver.define('getContextBootstrap', async (req) => {
     const accountId = extractAccountId(req.context);
@@ -148,6 +160,7 @@ export function createMeterTraceRuntime(deps: {
         deps.store.getIssueReviewAsUser(issueIdOrKey),
         deps.inspectDependencies(issueIdOrKey),
       ]);
+      const workOrderContext = await contextIfUnreviewed(issueReviewRes);
 
       return {
         mode: 'ISSUE_PANEL' as const,
@@ -156,6 +169,7 @@ export function createMeterTraceRuntime(deps: {
         siteUrl: ctx?.siteUrl || null,
         issueLookup: issueReviewRes,
         dependencyContext,
+        workOrderContext,
         sampleReview: null,
         recentIssueReviews: [] as StoredReviewRecord[],
         presets: SAMPLE_PRESETS.map((p) => ({
@@ -178,6 +192,7 @@ export function createMeterTraceRuntime(deps: {
       siteUrl: ctx?.siteUrl || null,
       issueLookup: null,
       dependencyContext: null,
+      workOrderContext: null,
       sampleReview,
       recentIssueReviews,
       presets: SAMPLE_PRESETS.map((p) => ({
@@ -217,7 +232,8 @@ export function createMeterTraceRuntime(deps: {
       deps.store.getIssueReviewAsUser(payload.issueIdOrKey.trim()),
       deps.inspectDependencies(payload.issueIdOrKey.trim()),
     ]);
-    return { ok: issueLookup.ok, issueLookup, dependencyContext };
+    const workOrderContext = await contextIfUnreviewed(issueLookup);
+    return { ok: issueLookup.ok, issueLookup, dependencyContext, workOrderContext };
   });
 
   resolver.define('saveIssueReview', async (req) => {
@@ -347,12 +363,26 @@ export function createMeterTraceRuntime(deps: {
       };
     }
     if (!found.exists) {
+      const extracted = deps.readWorkOrderContext
+        ? await deps.readWorkOrderContext(found.issue.id)
+        : null;
       return {
         ok: false,
         jiraIssueKey: found.issue.key,
         jiraIssueSummary: found.issue.summary,
         status: 'INSUFFICIENT_EVIDENCE',
         error: `Jira issue ${found.issue.key} does not have a saved MeterTrace review yet. Open the MeterTrace issue panel on ${found.issue.key} to attach interval readings.`,
+        contextReadFromWorkOrder: extracted
+          ? {
+              nmiOrMeterId: extracted.nmiOrMeterId?.value || null,
+              oldRegisterId: extracted.oldRegisterId?.value || null,
+              newRegisterId: extracted.newRegisterId?.value || null,
+              authorizedCutoverIso: extracted.authorizedCutoverIso?.value || null,
+              proposedCutoverIso: extracted.proposedCutoverIso?.value || null,
+              intervalAttachment: extracted.intervalsCsv?.filename || null,
+              missingFields: extracted.missingFields,
+            }
+          : null,
       };
     }
 
@@ -458,6 +488,7 @@ const defaultRuntime = createMeterTraceRuntime({
     markIssueReviewStaleFromTrigger,
   },
   inspectDependencies: inspectIssueDependencyContext,
+  readWorkOrderContext: readWorkOrderContextAsUser,
 });
 
 export const handler = defaultRuntime.handler;

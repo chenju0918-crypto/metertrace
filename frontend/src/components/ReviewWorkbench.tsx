@@ -20,7 +20,12 @@ import {
   IntervalComparisonRow,
   MeterEvaluationInput,
 } from '../../../src/domain/meterReplayEngine';
-import { parseCsvPreview } from '../api/forgeClient';
+import { parseCsvPreview, openJiraSearch } from '../api/forgeClient';
+import {
+  computeReleaseGate,
+  describeReleaseGate,
+  RELEASE_GATE_JQL,
+} from '../../../src/domain/releaseGate';
 import { DependencyContextReport, StoredReviewRecord } from '../types';
 import { ReviewStatusPill, RowChangePill, RowStatusPill } from './StatusPill';
 
@@ -80,6 +85,7 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
 
   const ev = record.latestEvaluation;
   const latestRev = record.revisions[0];
+  const releaseGate = computeReleaseGate({ status: ev.status, sourceState: record.sourceState });
 
   const exceptionCount = useMemo(
     () => ev.rows.filter((r) => r.status !== 'MATCHED').length,
@@ -307,6 +313,28 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
           </div>
         </div>
       </section>
+
+      {record.kind === 'JIRA_ISSUE' && (
+        <section
+          className={`gate-bar gate-bar-${releaseGate.toLowerCase()}`}
+          aria-label="Settlement Release Gate"
+        >
+          <div className="gate-bar-main">
+            <span className="gate-bar-label">Settlement release gate</span>
+            <span className="gate-bar-value">{releaseGate}</span>
+            <span className="gate-bar-desc">{describeReleaseGate(releaseGate)}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void openJiraSearch(RELEASE_GATE_JQL[releaseGate])}
+            title={RELEASE_GATE_JQL[releaseGate]}
+          >
+            <Search size={13} strokeWidth={1.75} aria-hidden="true" />
+            All {releaseGate.toLowerCase()} work orders (JQL)
+          </button>
+        </section>
+      )}
 
       <section className="panel" aria-label="Cutover Parameters">
         <div className="panel-header">

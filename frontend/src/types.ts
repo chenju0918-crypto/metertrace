@@ -3,6 +3,9 @@ import {
   MeterEvaluationResult,
   ReviewStatus,
 } from '../../src/domain/meterReplayEngine';
+import type { WorkOrderExtraction } from '../../src/domain/workOrderExtractor';
+
+export type { WorkOrderExtraction };
 
 export type ReviewSourceState =
   | 'SAMPLE_SANDBOX'
@@ -85,6 +88,7 @@ export interface BootstrapResponse {
   siteUrl: string | null;
   issueLookup: IssueLookupResponse | null;
   dependencyContext: DependencyContextReport | null;
+  workOrderContext: WorkOrderExtraction | null;
   sampleReview: StoredReviewRecord | null;
   recentIssueReviews: StoredReviewRecord[];
   presets: PresetSummary[];

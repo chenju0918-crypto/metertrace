@@ -9,6 +9,8 @@ import {
   MeterEvaluationResult,
 } from '../domain/meterReplayEngine';
 import { PRIMARY_SAMPLE_INPUT, SAMPLE_PRESETS } from '../domain/sampleData';
+import { computeReleaseGate, ReleaseGateProperty } from '../domain/releaseGate';
+import { publishReleaseGateProperty } from './workOrderContext';
 
 export type ReviewSourceState =
   | 'SAMPLE_SANDBOX'
@@ -72,6 +74,21 @@ export interface ReviewStoreAdapters {
     issueId: string,
     adfBody: unknown,
   ) => Promise<{ ok: true; commentId: string } | { ok: false; status: number; error: string }>;
+  publishReleaseGate?: (issueId: string, property: ReleaseGateProperty) => Promise<void>;
+}
+
+export function buildReleaseGateProperty(record: StoredReviewRecord): ReleaseGateProperty {
+  const ev = record.latestEvaluation;
+  return {
+    gate: computeReleaseGate({ status: ev.status, sourceState: record.sourceState }),
+    verdict: ev.status,
+    sourceState: record.sourceState,
+    misassignedWh: ev.misassignedWh,
+    misassignedIntervals: ev.misassignedIntervalCount,
+    revision: record.revisions[0]?.revisionNumber || record.revisions.length || 1,
+    inputDigest: ev.inputDigest,
+    reviewedAt: record.updatedAtIso,
+  };
 }
 
 const MAX_REVISIONS = 25;
@@ -117,6 +134,11 @@ function clonePresetInput(presetId?: string): MeterEvaluationInput {
 }
 
 export function createReviewStore(adapters: ReviewStoreAdapters) {
+  async function publishGate(record: StoredReviewRecord): Promise<void> {
+    if (record.kind !== 'JIRA_ISSUE' || !record.jiraIssueId || !adapters.publishReleaseGate) return;
+    await adapters.publishReleaseGate(record.jiraIssueId, buildReleaseGateProperty(record));
+  }
+
   async function fetchJiraIssueAsUser(issueIdOrKey: string) {
     const trimmed = issueIdOrKey.trim();
     if (!trimmed) {
@@ -238,6 +260,9 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
           : existing.staleDetectedAtIso,
       };
       await adapters.set(issueStorageKey(issue.id), nextRecord);
+      if (nextRecord.sourceState !== existing.sourceState) {
+        await publishGate(nextRecord);
+      }
     }
 
     return { ok: true, exists: true, record: nextRecord, issue };
@@ -279,7 +304,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       now,
     );
 
-    const record: StoredReviewRecord = {
+    const draftRecord: StoredReviewRecord = {
       reviewId: `JIRA-${issue.id}`,
       kind: 'JIRA_ISSUE',
       ownerAccountId: existing?.ownerAccountId || params.accountId,
@@ -299,6 +324,17 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       createdAtIso: existing?.createdAtIso || now,
       updatedAtIso: now,
     };
+
+    // Publish the JQL-indexed release gate, then re-read Jira so the property write
+    // can never be mistaken for an external work-order change.
+    await publishGate(draftRecord);
+    let record = draftRecord;
+    if (adapters.publishReleaseGate) {
+      const refreshed = await fetchJiraIssueAsUser(issue.id);
+      if (refreshed.ok && refreshed.issue.updated) {
+        record = { ...draftRecord, sourceIssueUpdatedAt: refreshed.issue.updated };
+      }
+    }
 
     await adapters.set(key, record);
     return { ok: true, record, issue };
@@ -420,6 +456,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     };
 
     await adapters.set(issueStorageKey(issue.id), updatedRecord);
+    await publishGate(updatedRecord);
     return { ok: true, commentId: posted.commentId, record: updatedRecord };
   }
 
@@ -449,6 +486,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     };
 
     await adapters.set(key, next);
+    await publishGate(next);
     return { updated: true };
   }
 
@@ -548,6 +586,7 @@ const forgeAdapters: ReviewStoreAdapters = {
     const commentJson = (await commentRes.json()) as { id: string };
     return { ok: true, commentId: commentJson.id };
   },
+  publishReleaseGate: publishReleaseGateProperty,
 };
 
 const defaultStore = createReviewStore(forgeAdapters);

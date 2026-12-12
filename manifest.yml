@@ -105,6 +105,21 @@ modules:
         - avi:jira:updated:issue
         - avi:jira:deleted:issue
 
+  jira:entityProperty:
+    - key: metertrace-release-gate-index
+      entityType: issue
+      propertyKey: metertrace
+      values:
+        - path: gate
+          type: string
+          searchAlias: meterTraceGate
+        - path: verdict
+          type: string
+          searchAlias: meterTraceVerdict
+        - path: misassignedWh
+          type: number
+          searchAlias: meterTraceMisassignedWh
+
   function:
     - key: resolver-fn
       handler: index.handler

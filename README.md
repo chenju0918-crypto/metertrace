@@ -38,6 +38,8 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ## Architecture & Atlassian Capabilities
 
+- **Context from the Jira work order (`src/domain/workOrderExtractor.ts`, `src/services/workOrderContext.ts`)**: When a ticket has no review yet, MeterTrace reads the work order as the current user (summary, ADF description and attachments) and proposes every input itself: meter / NMI, outgoing and incoming registers, the authorized field cutover, the proposed standing-data timestamp, and the interval CSV attachment. Each value is shown with its source and the exact sentence it was read from. Values that are not in the ticket are flagged, never guessed, and explicit UTC offsets such as `+10:00` are preserved verbatim.
+- **Settlement release gate (`src/domain/releaseGate.ts`)**: Every verification collapses to `CLEAR`, `BLOCKED` or `STALE` and is written to the `metertrace` issue property, which is indexed with `jira:entityProperty`. Operations teams can query the whole portfolio in Jira: `meterTraceGate = BLOCKED`. The gate is written as the app, so it never trips MeterTrace's own staleness trigger.
 - **Forge Custom UI (`jira:globalPage` + `jira:issuePanel`)**: Shared React + TypeScript interface rendered under **Apps → MeterTrace** (for immediate empty-site evaluation via one-click sample review) and directly on any Jira issue.
 - **Deterministic Replay Engine (`src/domain/meterReplayEngine.ts`)**:
   - Strict ISO-8601 timestamp parsing requiring explicit UTC offsets (`Z` or `±HH:MM`).
@@ -72,11 +74,12 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 5. Edit **Proposed mapping effective time** to `2026-12-10T10:00:00Z` and click **Recheck**.
    - Expected state: `PASSED` · **`0` misassigned intervals (`0.000 kWh`)** · **Revision history** records `Rev #1 -> Rev #2 -> Rev #3` with distinct SHA-256 digests.
 
-### 2. Live Jira Issue Workflow & Staleness Check
-1. Open any Jira issue in your test project and open the **MeterTrace Verification** issue panel.
-2. Click **Run & bind review to `<ISSUE-KEY>`** (prefilled CSV can be edited freely).
-3. Click **Post verification note to Jira issue** to append an immutable verification evidence panel to the ticket comments.
-4. Edit the Jira issue summary or description outside the app and reload/reopen the panel to observe automatic **Stale verification** detection and **Re-verify against Jira**.
+### 2. Live Jira Issue Workflow, Context Extraction & Staleness Check
+1. Create a Jira issue whose description names the meter, the registers and both timestamps (for example: `Outgoing register: REG-K4. Incoming register: REG-K7. Authorized field cutover recorded by crew lead: 2026-12-11T14:00:00+10:00. Proposed standing-data register effective timestamp from MDM change request CR-8104: 2026-12-11T14:20:00+10:00.`) and attach an interval CSV (`interval_start,wh,duration_minutes`).
+2. Open the **MeterTrace Verification** issue panel. The **Read from `<ISSUE-KEY>`** table shows every input extracted from the ticket with its source sentence; the form is prefilled from it.
+3. Click **Run & bind review to `<ISSUE-KEY>`**. The **Settlement release gate** shows `BLOCKED` or `CLEAR`; **All blocked work orders (JQL)** opens `meterTraceGate = BLOCKED` in Jira search.
+4. Click **Post verification note to Jira issue** to append a structured evidence panel to the ticket comments.
+5. Transition or edit the Jira issue, then reopen the panel: the Forge trigger marks the review **Stale** (gate `STALE`, naming the changed field). Click **Re-verify against Jira**.
 
 ### 3. Rovo & Atlassian MCP Verification
 - **In Rovo Chat / Rovo Studio**: Invoke **MeterTrace Reviewer** (or attach skill `meter-change-audit`) and ask:
