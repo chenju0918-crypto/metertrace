@@ -50,6 +50,15 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 ### 7. Atlassian Studio Tools Registry — `MeterTrace` Forge & MCP Tools Live
 ![MeterTrace tools registered live inside Atlassian Studio Tools](docs/screenshots/07-metertrace-studio-mcp-tools.png)
 
+### 8. Atlassian Administration — MCP External Tool Exposure Enabled
+![Atlassian Administration showing Expose tools to MCP-compatible apps Enabled for MeterTrace](docs/screenshots/08-atlassian-admin-mcp-tools-enabled.png)
+
+### 9. Enforced Workflow Release Gate (`jira:workflowValidator`) Attached in Jira
+![MeterTrace settlement release gate attached under Validate details on GRID workflow Done transition](docs/screenshots/09-jira-workflow-validator-rule.png)
+
+### 10. Live Transition Blocked on `GRID-5` (Authoritative Forge KVS Enforcement)
+![Jira natively rejecting Done transition on blocked GRID-5 with exact MeterTrace kWh and SHA-256 digest](docs/screenshots/10-jira-workflow-transition-blocked-live.png)
+
 ---
 
 ## Key Capabilities (`v2.2.0`)
