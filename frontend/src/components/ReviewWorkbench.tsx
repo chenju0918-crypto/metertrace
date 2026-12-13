@@ -322,7 +322,7 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
           <div className="gate-bar-main">
             <span className="gate-bar-label">Settlement release gate</span>
             <span className="gate-bar-value">{releaseGate}</span>
-            <span className="gate-bar-desc">{describeReleaseGate(releaseGate)}</span>
+            <span className="gate-bar-desc">{describeReleaseGate(releaseGate, ev.status)}</span>
           </div>
           <button
             type="button"

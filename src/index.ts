@@ -6,7 +6,9 @@ import {
   formatWh,
   MeterEvaluationInput,
 } from './domain/meterReplayEngine';
-import { SAMPLE_PRESETS } from './domain/sampleData';
+import { SAMPLE_PRESETS, PRIMARY_SAMPLE_INPUT } from './domain/sampleData';
+import { isMaterialChange } from './domain/materialChange';
+import { describeInputChanges, InputChange, mergeWorkOrderIntoInput } from './domain/reverify';
 import { DependencyContextReport, inspectIssueDependencyContext } from './services/issueContext';
 import { WorkOrderExtraction } from './domain/workOrderExtractor';
 import { computeReleaseGate } from './domain/releaseGate';
@@ -67,7 +69,7 @@ function extractIssueIdOrKey(context: unknown, payload?: Record<string, unknown>
 function unwrapActionArgs(
   rawPayload: unknown,
   rawContext?: unknown,
-): { args: Record<string, unknown>; accountId: string } {
+): { args: Record<string, unknown>; accountId: string | null } {
   const obj = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as Record<
     string,
     unknown
@@ -84,7 +86,37 @@ function unwrapActionArgs(
 
   return {
     args: nested,
-    accountId: ctx.accountId || 'rovo-caller',
+    accountId: ctx.accountId || null,
+  };
+}
+
+/**
+ * Sample review for an agent call that carries no caller identity. Evaluated in memory
+ * and never persisted, so anonymous callers can never share or overwrite sandbox state.
+ */
+function ephemeralSampleRecord(): StoredReviewRecord {
+  const input = JSON.parse(JSON.stringify(PRIMARY_SAMPLE_INPUT)) as MeterEvaluationInput;
+  const evaluation = evaluateMeterChange(input, null);
+  const now = new Date().toISOString();
+  return {
+    reviewId: input.reviewId,
+    kind: 'SAMPLE_SANDBOX',
+    ownerAccountId: 'anonymous',
+    jiraIssueId: null,
+    jiraIssueKey: null,
+    jiraIssueSummary: null,
+    jiraIssueStatus: null,
+    sourceIssueUpdatedAt: null,
+    sourceState: 'SAMPLE_SANDBOX',
+    staleReason: null,
+    staleDetectedAtIso: null,
+    input,
+    latestEvaluation: evaluation,
+    revisions: [],
+    lastCommentId: null,
+    lastCommentAtIso: null,
+    createdAtIso: now,
+    updatedAtIso: now,
   };
 }
 
@@ -269,7 +301,10 @@ export function createMeterTraceRuntime(deps: {
     if (!issueIdOrKey) {
       return { ok: false, status: 400, error: 'Jira issue key or ID is required.' };
     }
+    return recheckIssueReviewAgainstJira(issueIdOrKey, accountId);
+  });
 
+  async function recheckIssueReviewAgainstJira(issueIdOrKey: string, accountId: string) {
     const found = await deps.store.getIssueReviewAsUser(issueIdOrKey);
     if (!found.ok) {
       return found;
@@ -282,18 +317,50 @@ export function createMeterTraceRuntime(deps: {
       };
     }
 
+    // Re-read the live work order: a stale verification exists precisely because the
+    // ticket changed, so replaying the previously saved inputs would prove nothing.
+    let input = found.record.input;
+    let inputChanges: InputChange[] = [];
+    let reverifyNote: string | null = null;
+    let missingFromWorkOrder: string[] = [];
+    let csvErrors: string[] = [];
+    let contextReread = false;
+    if (deps.readWorkOrderContext) {
+      const extraction = await deps.readWorkOrderContext(found.issue.id);
+      if (extraction) {
+        const merged = mergeWorkOrderIntoInput(found.record.input, extraction);
+        input = merged.input;
+        inputChanges = merged.changes;
+        missingFromWorkOrder = merged.missingFromWorkOrder;
+        csvErrors = merged.csvErrors;
+        reverifyNote = describeInputChanges(found.issue.key, merged);
+        contextReread = true;
+      }
+    }
+
     const saved = await deps.store.saveAndRecheckIssueReview({
       issueIdOrKey: found.issue.id,
       accountId,
-      input: found.record.input,
+      input,
+      inputChangesFromJira: inputChanges,
     });
     if (!saved.ok) {
       return saved;
     }
 
     const dependencyContext = await deps.inspectDependencies(saved.issue.id);
-    return { ok: true, record: saved.record, issue: saved.issue, dependencyContext };
-  });
+    return {
+      ok: true,
+      record: saved.record,
+      issue: saved.issue,
+      dependencyContext,
+      contextReread,
+      inputChanges,
+      missingFromWorkOrder,
+      csvErrors,
+      reverifyNote,
+    };
+  }
 
   resolver.define('postIssueComment', async (req) => {
     const issueIdOrKey = extractIssueIdOrKey(req.context, req.payload as Record<string, unknown>);
@@ -330,6 +397,10 @@ export function createMeterTraceRuntime(deps: {
       const changedFields = (event.changelog?.items || [])
         .map((item) => item.field)
         .filter((f): f is string => Boolean(f));
+      // Assignee, priority, status or label edits do not change the energy replay.
+      if (!isMaterialChange(changedFields)) {
+        return;
+      }
       const reason =
         changedFields.length > 0
           ? `Jira issue ${event.issue?.key || issueId} updated fields: ${changedFields.join(', ')}.`
@@ -350,7 +421,9 @@ export function createMeterTraceRuntime(deps: {
     const issueKey = typeof args.issueKey === 'string' ? args.issueKey.trim() : '';
 
     if (!issueKey || /^sample(-nm-402)?$/i.test(issueKey)) {
-      const sample = await deps.store.getOrCreateSampleReview(accountId);
+      const sample = accountId
+        ? await deps.store.getOrCreateSampleReview(accountId)
+        : ephemeralSampleRecord();
       return formatRecordForAgent(sample);
     }
 
@@ -405,7 +478,9 @@ export function createMeterTraceRuntime(deps: {
 
     let baseRecord: StoredReviewRecord;
     if (!issueKey || /^sample(-nm-402)?$/i.test(issueKey)) {
-      baseRecord = await deps.store.getOrCreateSampleReview(accountId);
+      baseRecord = accountId
+        ? await deps.store.getOrCreateSampleReview(accountId)
+        : ephemeralSampleRecord();
     } else {
       const found = await deps.store.getIssueReviewAsUser(issueKey);
       if (!found.ok) {
@@ -470,6 +545,7 @@ export function createMeterTraceRuntime(deps: {
   return {
     handler: resolver.getDefinitions(),
     onJiraIssueEvent,
+    recheckIssueReviewAgainstJira,
     reviewMeterChangeAction,
     compareCutoverBoundaryAction,
   };

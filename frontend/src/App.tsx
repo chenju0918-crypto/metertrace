@@ -222,9 +222,28 @@ export const App: React.FC = () => {
       if (res.ok && res.record) {
         setActiveRecord(res.record);
         if (res.dependencyContext) setActiveDependencyContext(res.dependencyContext);
+        const ev = res.record.latestEvaluation;
+        const gateSummary =
+          ev.status === 'PASSED'
+            ? 'Gate: CLEAR.'
+            : ev.status === 'FAILED'
+              ? `Gate: BLOCKED (${ev.misassignedIntervalCount} misassigned intervals).`
+              : 'Gate: BLOCKED (insufficient evidence).';
+        const base =
+          res.reverifyNote || `Re-verified against live Jira issue ${res.record.jiraIssueKey}.`;
+        const extra = [
+          res.missingFromWorkOrder && res.missingFromWorkOrder.length > 0
+            ? `No longer found in the ticket (kept saved value): ${res.missingFromWorkOrder.join(', ')}.`
+            : '',
+          res.csvErrors && res.csvErrors.length > 0
+            ? `Attachment could not be parsed: ${res.csvErrors[0]}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
         setActionNotice({
-          tone: res.record.latestEvaluation.status === 'PASSED' ? 'pass' : 'warn',
-          text: `Re-verified against live Jira issue ${res.record.jiraIssueKey}.`,
+          tone: ev.status === 'PASSED' ? 'pass' : 'fail',
+          text: `${base} ${gateSummary}${extra ? ` ${extra}` : ''}`,
         });
       } else if (res.error) {
         setActionNotice({ tone: 'fail', text: res.error });

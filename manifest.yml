@@ -120,6 +120,14 @@ modules:
           type: number
           searchAlias: meterTraceMisassignedWh
 
+  jira:workflowValidator:
+    - key: metertrace-release-validator
+      name: MeterTrace settlement release gate
+      description: Blocks the transition unless the latest MeterTrace verification
+        for the work order is CLEAR (fresh, every interval on the authorized
+        register). Reads the authoritative record from Forge storage.
+      function: release-validator-fn
+
   function:
     - key: resolver-fn
       handler: index.handler
@@ -129,6 +137,8 @@ modules:
       handler: index.compareCutoverBoundaryAction
     - key: issue-events-fn
       handler: index.onJiraIssueEvent
+    - key: release-validator-fn
+      handler: releaseValidator.validate
 
 resources:
   - key: main-ui

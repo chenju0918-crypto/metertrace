@@ -18,6 +18,11 @@ For example:
 
 MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/MCP in under 30 seconds.
 
+> **The ledger balances perfectly. The settlement is still wrong. MeterTrace catches the error before release.**
+
+- **Judges:** start with the [Judge Kit](judge-kit/README.md) (copy-paste work order, interval CSV, negative case, expected numbers).
+- **Why totals are not enough:** [synthetic detection benchmark](docs/BENCHMARK.md): a totals-only check flags 0 of 16 defective cutovers; MeterTrace flags 16 of 16 with no false alarms on the 4 correct ones.
+
 ---
 
 ## Live Screenshots (Production Jira Cloud v2.1.0 + Rovo MCP)
@@ -49,6 +54,9 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 - **Context from the Jira work order (`src/domain/workOrderExtractor.ts`, `src/services/workOrderContext.ts`)**: When a ticket has no review yet, MeterTrace reads the work order as the current user (summary, ADF description and attachments) and proposes every input itself: meter / NMI, outgoing and incoming registers, the authorized field cutover, the proposed standing-data timestamp, and the interval CSV attachment. Each value is shown with its source and the exact sentence it was read from. Values that are not in the ticket are flagged, never guessed, and explicit UTC offsets such as `+10:00` are preserved verbatim.
 - **Settlement release gate (`src/domain/releaseGate.ts`)**: Every verification collapses to `CLEAR`, `BLOCKED` or `STALE` and is written to the `metertrace` issue property, which is indexed with `jira:entityProperty`. Operations teams can query the whole portfolio in Jira: `meterTraceGate = BLOCKED`. The gate is written as the app, so it never trips MeterTrace's own staleness trigger.
+- **Gate enforced in the workflow (`jira:workflowValidator`, `src/releaseValidator.ts`)**: Attach *MeterTrace settlement release gate* to a transition such as *Release for settlement* and Jira rejects it unless the latest verification is fresh and CLEAR. The validator reads MeterTrace's authoritative record from Forge storage, not the issue property, so editing the property cannot bypass it. It fails closed if the record cannot be read.
+- **Re-verify really re-reads the ticket (`src/domain/reverify.ts`)**: *Re-verify against Jira* extracts the work order again, re-reads the interval CSV, reports every input that changed (with the sentence it came from), records the changes in the audit revision, and only then recomputes the gate.
+- **Only material edits make a verification stale (`src/domain/materialChange.ts`)**: a SHA-256 fingerprint over summary, description and attachments decides staleness. Re-assigning a ticket, changing priority or moving it across the board no longer flips the gate.
 - **Forge Custom UI (`jira:globalPage` + `jira:issuePanel`)**: Shared React + TypeScript interface rendered under **Apps → MeterTrace** (for immediate empty-site evaluation via one-click sample review) and directly on any Jira issue.
 - **Deterministic Replay Engine (`src/domain/meterReplayEngine.ts`)**:
   - Strict ISO-8601 timestamp parsing requiring explicit UTC offsets (`Z` or `±HH:MM`).

@@ -1,0 +1,4 @@
+Planned replacement of interval meter MTR-7731 serving NMI 6203398877.
+Outgoing register: REG-P2. Incoming register: REG-P5.
+Authorized field cutover recorded by crew lead: 2026-12-12T09:30:00+10:00.
+Proposed standing-data effective time: to be confirmed by MDM team.

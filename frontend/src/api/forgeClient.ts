@@ -379,6 +379,11 @@ export async function recheckIssueReview(issueIdOrKey: string) {
       issue?: JiraIssueSnapshot;
       dependencyContext?: DependencyContextReport;
       error?: string;
+      contextReread?: boolean;
+      reverifyNote?: string | null;
+      missingFromWorkOrder?: string[];
+      csvErrors?: string[];
+      inputChanges?: Array<{ field: string; label: string; from: string; to: string; source: string; evidence: string }>;
     }>('recheckIssueReview', { issueIdOrKey });
   }
   const store = loadSimStore();

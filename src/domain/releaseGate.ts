@@ -20,14 +20,16 @@ export function computeReleaseGate(inputs: ReleaseGateInputs): ReleaseGate {
   return inputs.status === 'PASSED' ? 'CLEAR' : 'BLOCKED';
 }
 
-export function describeReleaseGate(gate: ReleaseGate): string {
+export function describeReleaseGate(gate: ReleaseGate, status?: string): string {
   switch (gate) {
     case 'CLEAR':
       return 'Clear for settlement release: every interval lands on the authorized register.';
     case 'STALE':
       return 'Hold: the Jira work order changed after the last verification. Re-verify before release.';
     default:
-      return 'Blocked: settlement energy would post to the wrong register. Do not release.';
+      return status === 'INSUFFICIENT_EVIDENCE'
+        ? 'Blocked: verification evidence is incomplete or invalid. Fix the work order inputs before release.'
+        : 'Blocked: settlement energy would post to the wrong register. Do not release.';
   }
 }
 

@@ -10,6 +10,9 @@ import {
 } from '../domain/meterReplayEngine';
 import { PRIMARY_SAMPLE_INPUT, SAMPLE_PRESETS } from '../domain/sampleData';
 import { computeReleaseGate, ReleaseGateProperty } from '../domain/releaseGate';
+import { computeMaterialFingerprint } from '../domain/materialChange';
+import { InputChange } from '../domain/reverify';
+import { adfToPlainText } from '../domain/workOrderExtractor';
 import { publishReleaseGateProperty } from './workOrderContext';
 
 export type ReviewSourceState =
@@ -32,6 +35,8 @@ export interface ReviewRevisionEntry {
   inputDigest: string;
   summaryHeadline: string;
   sourceIssueUpdatedAt: string | null;
+  /** Inputs that changed in the Jira work order and were re-read for this revision. */
+  inputChangesFromJira?: InputChange[];
 }
 
 export interface StoredReviewRecord {
@@ -43,6 +48,8 @@ export interface StoredReviewRecord {
   jiraIssueSummary: string | null;
   jiraIssueStatus: string | null;
   sourceIssueUpdatedAt: string | null;
+  /** SHA-256 over summary, description and attachments at verification time. */
+  sourceMaterialFingerprint?: string | null;
   sourceState: ReviewSourceState;
   staleReason: string | null;
   staleDetectedAtIso: string | null;
@@ -61,6 +68,27 @@ export interface JiraIssueSnapshot {
   summary: string;
   statusName: string;
   updated: string;
+  /** SHA-256 over the fields a verification depends on (summary, description, attachments). */
+  materialFingerprint?: string;
+}
+
+/**
+ * True when the work order changed in a way that invalidates a saved verification.
+ * Prefers the material fingerprint (ignores assignee/priority/status edits); falls back
+ * to the Jira `updated` timestamp for records saved before fingerprints existed.
+ */
+export function workOrderChangedSinceReview(
+  record: Pick<StoredReviewRecord, 'sourceMaterialFingerprint' | 'sourceIssueUpdatedAt'>,
+  issue: JiraIssueSnapshot,
+): boolean {
+  if (record.sourceMaterialFingerprint && issue.materialFingerprint) {
+    return record.sourceMaterialFingerprint !== issue.materialFingerprint;
+  }
+  return (
+    Boolean(record.sourceIssueUpdatedAt) &&
+    Boolean(issue.updated) &&
+    issue.updated !== record.sourceIssueUpdatedAt
+  );
 }
 
 export interface ReviewStoreAdapters {
@@ -240,10 +268,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     let nextRecord = existing;
     const issueMovedOrRenamed =
       existing.jiraIssueKey !== issue.key || existing.jiraIssueSummary !== issue.summary;
-    const issueUpdatedAfterReview =
-      Boolean(existing.sourceIssueUpdatedAt) &&
-      Boolean(issue.updated) &&
-      issue.updated !== existing.sourceIssueUpdatedAt;
+    const issueUpdatedAfterReview = workOrderChangedSinceReview(existing, issue);
 
     if (issueMovedOrRenamed || (issueUpdatedAfterReview && existing.sourceState === 'FRESH')) {
       nextRecord = {
@@ -272,6 +297,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     issueIdOrKey: string;
     accountId: string;
     input: Omit<MeterEvaluationInput, 'reviewId'> & { reviewId?: string };
+    inputChangesFromJira?: InputChange[];
   }): Promise<
     | { ok: true; record: StoredReviewRecord; issue: JiraIssueSnapshot }
     | { ok: false; status: number; error: string }
@@ -303,6 +329,9 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       issue.updated || null,
       now,
     );
+    if (params.inputChangesFromJira && params.inputChangesFromJira.length > 0) {
+      rev.inputChangesFromJira = params.inputChangesFromJira;
+    }
 
     const draftRecord: StoredReviewRecord = {
       reviewId: `JIRA-${issue.id}`,
@@ -313,6 +342,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       jiraIssueSummary: issue.summary,
       jiraIssueStatus: issue.statusName,
       sourceIssueUpdatedAt: issue.updated || null,
+      sourceMaterialFingerprint: issue.materialFingerprint || null,
       sourceState: 'FRESH',
       staleReason: null,
       staleDetectedAtIso: null,
@@ -332,7 +362,12 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     if (adapters.publishReleaseGate) {
       const refreshed = await fetchJiraIssueAsUser(issue.id);
       if (refreshed.ok && refreshed.issue.updated) {
-        record = { ...draftRecord, sourceIssueUpdatedAt: refreshed.issue.updated };
+        record = {
+          ...draftRecord,
+          sourceIssueUpdatedAt: refreshed.issue.updated,
+          sourceMaterialFingerprint:
+            refreshed.issue.materialFingerprint || draftRecord.sourceMaterialFingerprint || null,
+        };
       }
     }
 
@@ -351,17 +386,14 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
         continue;
       }
       const issue = jiraLookup.issue;
-      const isStale =
-        Boolean(rec.sourceIssueUpdatedAt) &&
-        Boolean(issue.updated) &&
-        issue.updated !== rec.sourceIssueUpdatedAt;
+      const isStale = rec.sourceState === 'FRESH' && workOrderChangedSinceReview(rec, issue);
 
       accessible.push({
         ...rec,
         jiraIssueKey: issue.key,
         jiraIssueSummary: issue.summary,
         jiraIssueStatus: issue.statusName,
-        sourceState: isStale ? 'STALE_SOURCE_UPDATED' : rec.sourceState,
+          sourceState: isStale ? 'STALE_SOURCE_UPDATED' : rec.sourceState,
       });
     }
 
@@ -447,6 +479,8 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     const updatedRecord: StoredReviewRecord = {
       ...record,
       sourceIssueUpdatedAt: refreshed.ok ? refreshed.issue.updated : record.sourceIssueUpdatedAt,
+      sourceMaterialFingerprint:
+        (refreshed.ok && refreshed.issue.materialFingerprint) || record.sourceMaterialFingerprint || null,
       sourceState: 'FRESH',
       staleReason: null,
       staleDetectedAtIso: null,
@@ -517,7 +551,7 @@ const forgeAdapters: ReviewStoreAdapters = {
   fetchJiraIssue: async (issueIdOrKey: string) => {
     const response = await api
       .asUser()
-      .requestJira(route`/rest/api/3/issue/${issueIdOrKey}?fields=summary,status,updated`, {
+      .requestJira(route`/rest/api/3/issue/${issueIdOrKey}?fields=summary,status,updated,description,attachment`, {
         headers: { Accept: 'application/json' },
       });
 
@@ -550,6 +584,8 @@ const forgeAdapters: ReviewStoreAdapters = {
         summary?: string;
         status?: { name?: string };
         updated?: string;
+        description?: unknown;
+        attachment?: Array<{ id?: string; filename?: string; size?: number }>;
       };
     };
 
@@ -561,6 +597,11 @@ const forgeAdapters: ReviewStoreAdapters = {
         summary: data.fields?.summary || '',
         statusName: data.fields?.status?.name || 'Unknown',
         updated: data.fields?.updated || '',
+        materialFingerprint: computeMaterialFingerprint({
+          summary: data.fields?.summary || '',
+          descriptionText: adfToPlainText(data.fields?.description),
+          attachments: data.fields?.attachment || [],
+        }),
       },
     };
   },
