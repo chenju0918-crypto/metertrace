@@ -13,7 +13,8 @@ export interface CsvParseResult {
  * Header row is optional. Blank lines and `#` comment lines are skipped.
  */
 export function parseIntervalCsv(rawText: string, defaultDurationMinutes = 5): CsvParseResult {
-  const lines = rawText
+  const cleaned = rawText.replace(/^\uFEFF/, '');
+  const lines = cleaned
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));

@@ -8,10 +8,13 @@
  * unless the latest verification resolves to CLEAR.
  */
 
+import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
+import { computeMaterialFingerprint } from './domain/materialChange';
 import { formatKwhFromWh } from './domain/meterReplayEngine';
 import { computeReleaseGate } from './domain/releaseGate';
-import type { StoredReviewRecord } from './services/reviewStore';
+import { adfToPlainText } from './domain/workOrderExtractor';
+import { workOrderChangedSinceReview, type StoredReviewRecord } from './services/reviewStore';
 
 export interface WorkflowValidatorEvent {
   issue?: { id?: string | number; key?: string };
@@ -20,6 +23,11 @@ export interface WorkflowValidatorEvent {
 export interface WorkflowValidatorResult {
   result: boolean;
   errorMessage?: string;
+}
+
+export interface LiveIssueFreshness {
+  updated: string;
+  materialFingerprint: string;
 }
 
 function issueStorageKey(issueId: string): string {
@@ -31,8 +39,56 @@ function revisionTag(record: StoredReviewRecord): string {
   return `Rev #${rev}, sha256:${record.latestEvaluation.inputDigest.slice(0, 12)}`;
 }
 
+function describeFailureDefects(record: StoredReviewRecord): string {
+  const ev = record.latestEvaluation;
+  const parts: string[] = [];
+  if (ev.misassignedIntervalCount > 0) {
+    parts.push(
+      `${ev.misassignedIntervalCount} interval${
+        ev.misassignedIntervalCount === 1 ? '' : 's'
+      } (${formatKwhFromWh(ev.misassignedWh)}) would settle to the wrong register`,
+    );
+  }
+  if (ev.overlapCount > 0) {
+    parts.push(`${ev.overlapCount} overlapping register window${ev.overlapCount === 1 ? '' : 's'}`);
+  }
+  if (ev.gapCount > 0) {
+    parts.push(`${ev.gapCount} register coverage gap${ev.gapCount === 1 ? '' : 's'}`);
+  }
+  if (ev.duplicateCount > 0) {
+    parts.push(`${ev.duplicateCount} duplicate interval reading${ev.duplicateCount === 1 ? '' : 's'}`);
+  }
+  return parts.length > 0 ? parts.join('; ') : ev.summaryHeadline;
+}
+
+async function fetchLiveIssueFreshnessAsApp(issueId: string): Promise<LiveIssueFreshness | null> {
+  const response = await api
+    .asApp()
+    .requestJira(route`/rest/api/3/issue/${issueId}?fields=summary,description,attachment,updated`, {
+      headers: { Accept: 'application/json' },
+    });
+  if (!response.ok) return null;
+  const data = (await response.json()) as {
+    fields?: {
+      summary?: string;
+      description?: unknown;
+      attachment?: Array<{ id?: string; filename?: string; size?: number }>;
+      updated?: string;
+    };
+  };
+  return {
+    updated: data.fields?.updated || '',
+    materialFingerprint: computeMaterialFingerprint({
+      summary: data.fields?.summary || '',
+      descriptionText: adfToPlainText(data.fields?.description),
+      attachments: data.fields?.attachment || [],
+    }),
+  };
+}
+
 export function createReleaseValidator(deps: {
   getRecord: (issueId: string) => Promise<StoredReviewRecord | undefined>;
+  getLiveIssueFreshness?: (issueId: string) => Promise<LiveIssueFreshness | null>;
 }) {
   return async function validate(event: WorkflowValidatorEvent): Promise<WorkflowValidatorResult> {
     const issueId = event?.issue?.id !== undefined ? String(event.issue.id) : '';
@@ -63,6 +119,37 @@ export function createReleaseValidator(deps: {
     const tag = revisionTag(record);
 
     if (gate === 'CLEAR') {
+      if (deps.getLiveIssueFreshness) {
+        let live: LiveIssueFreshness | null = null;
+        try {
+          live = await deps.getLiveIssueFreshness(issueId);
+        } catch {
+          return {
+            result: false,
+            errorMessage: `MeterTrace: live Jira state for ${issueLabel} could not be checked (${tag}). Release is blocked; try again.`,
+          };
+        }
+        if (!live) {
+          return {
+            result: false,
+            errorMessage: `MeterTrace: live Jira state for ${issueLabel} was unavailable (${tag}). Release is blocked; try again.`,
+          };
+        }
+        const changed = workOrderChangedSinceReview(record, {
+          id: issueId,
+          key: issueLabel,
+          summary: '',
+          statusName: '',
+          updated: live.updated,
+          materialFingerprint: live.materialFingerprint,
+        });
+        if (changed) {
+          return {
+            result: false,
+            errorMessage: `MeterTrace: ${issueLabel} changed materially after the last verification (${tag}). Re-verify against Jira before releasing.`,
+          };
+        }
+      }
       return { result: true };
     }
     if (gate === 'STALE') {
@@ -76,9 +163,7 @@ export function createReleaseValidator(deps: {
     if (ev.status === 'FAILED') {
       return {
         result: false,
-        errorMessage: `MeterTrace: release blocked for ${issueLabel}. ${ev.misassignedIntervalCount} interval${
-          ev.misassignedIntervalCount === 1 ? '' : 's'
-        } (${formatKwhFromWh(ev.misassignedWh)}) would settle to the wrong register (${tag}).`,
+        errorMessage: `MeterTrace: release blocked for ${issueLabel}. ${describeFailureDefects(record)} (${tag}).`,
       };
     }
     return {
@@ -90,4 +175,5 @@ export function createReleaseValidator(deps: {
 
 export const validate = createReleaseValidator({
   getRecord: (issueId: string) => kvs.get<StoredReviewRecord>(issueStorageKey(issueId)),
+  getLiveIssueFreshness: fetchLiveIssueFreshnessAsApp,
 });

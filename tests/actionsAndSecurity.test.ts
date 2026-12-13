@@ -19,6 +19,7 @@ function createMemoryFixture() {
         summary: 'Replace meter MTR-8842',
         statusName: 'In Review',
         updated: '2026-12-10T10:00:00.000Z',
+        materialFingerprint: 'fp-10042',
       },
     ],
   ]);

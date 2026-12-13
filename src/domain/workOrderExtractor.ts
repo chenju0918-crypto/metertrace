@@ -29,6 +29,8 @@ export interface WorkOrderExtraction {
   proposedCutoverIso: ExtractedField | null;
   intervalsCsv: ExtractedIntervalsCsv | null;
   attachmentNote: string | null;
+  /** Set when a CSV attachment existed on the issue but could not be read or exceeded size limits. */
+  attachmentError?: string | null;
   missingFields: string[];
 }
 
@@ -150,6 +152,7 @@ export function extractWorkOrderContext(params: {
   descriptionText: string;
   intervalsCsv?: ExtractedIntervalsCsv | null;
   attachmentNote?: string | null;
+  attachmentError?: string | null;
 }): WorkOrderExtraction {
   const sources: Array<{ source: ContextSource; text: string }> = [
     { source: 'description', text: params.descriptionText || '' },
@@ -175,6 +178,7 @@ export function extractWorkOrderContext(params: {
     proposedCutoverIso: proposed,
     intervalsCsv: params.intervalsCsv || null,
     attachmentNote: params.attachmentNote || null,
+    attachmentError: params.attachmentError || null,
     missingFields: [],
   };
 

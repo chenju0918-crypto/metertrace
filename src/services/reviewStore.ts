@@ -126,6 +126,16 @@ function sampleKeyForAccount(accountId: string): string {
   return `sample:${safe || 'anonymous'}`;
 }
 
+interface CommentMetadata {
+  lastCommentId: string;
+  lastCommentAtIso: string;
+}
+
+function commentMetaStorageKey(issueId: string): string {
+  const safe = issueId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+  return `comment:${safe}`;
+}
+
 function issueStorageKey(issueId: string): string {
   const safe = issueId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
   return `issue:${safe}`;
@@ -260,7 +270,10 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     }
 
     const issue = jiraLookup.issue;
-    const existing = await adapters.get<StoredReviewRecord>(issueStorageKey(issue.id));
+    const [existing, commentMeta] = await Promise.all([
+      adapters.get<StoredReviewRecord>(issueStorageKey(issue.id)),
+      adapters.get<CommentMetadata>(commentMetaStorageKey(issue.id)),
+    ]);
     if (!existing) {
       return { ok: true, exists: false, issue };
     }
@@ -290,7 +303,15 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       }
     }
 
-    return { ok: true, exists: true, record: nextRecord, issue };
+    const hydratedRecord: StoredReviewRecord = commentMeta
+      ? {
+          ...nextRecord,
+          lastCommentId: commentMeta.lastCommentId,
+          lastCommentAtIso: commentMeta.lastCommentAtIso,
+        }
+      : nextRecord;
+
+    return { ok: true, exists: true, record: hydratedRecord, issue };
   }
 
   async function saveAndRecheckIssueReview(params: {
@@ -420,6 +441,14 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     }
 
     const { record, issue } = found;
+    if (record.sourceState === 'STALE_SOURCE_UPDATED' || record.sourceState === 'SOURCE_DELETED') {
+      return {
+        ok: false,
+        status: 409,
+        error: `Cannot post verification evidence for ${issue.key} while the review is stale. Re-verify against Jira first.`,
+      };
+    }
+
     const ev = record.latestEvaluation;
     const revNo = record.revisions[0]?.revisionNumber || record.revisions.length;
 
@@ -473,25 +502,41 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       return posted;
     }
 
-    // Refresh issue.fields.updated so our own evidence comment does not trigger false staleness.
-    const refreshed = await fetchJiraIssueAsUser(issue.id);
+    // Store comment metadata strictly under the isolated `comment:<issueId>` key.
+    // `postVerificationCommentAsUser` NEVER writes `issue:<issueId>` and NEVER exempts
+    // legacy (pre-fingerprint) timestamp updates, eliminating lost-update, resurrection,
+    // and concurrent-edit-exemption races across all records.
     const now = new Date().toISOString();
-    const updatedRecord: StoredReviewRecord = {
-      ...record,
-      sourceIssueUpdatedAt: refreshed.ok ? refreshed.issue.updated : record.sourceIssueUpdatedAt,
-      sourceMaterialFingerprint:
-        (refreshed.ok && refreshed.issue.materialFingerprint) || record.sourceMaterialFingerprint || null,
-      sourceState: 'FRESH',
-      staleReason: null,
-      staleDetectedAtIso: null,
+    const commentMeta: CommentMetadata = {
       lastCommentId: posted.commentId,
       lastCommentAtIso: now,
-      updatedAtIso: now,
     };
+    await adapters.set(commentMetaStorageKey(issue.id), commentMeta);
 
-    await adapters.set(issueStorageKey(issue.id), updatedRecord);
-    await publishGate(updatedRecord);
-    return { ok: true, commentId: posted.commentId, record: updatedRecord };
+    const latestStored = await adapters.get<StoredReviewRecord>(issueStorageKey(issue.id));
+    if (!latestStored) {
+      return {
+        ok: false,
+        status: 404,
+        error: `MeterTrace verification record for ${issue.key} was removed while posting the comment.`,
+      };
+    }
+
+    // Re-read via getIssueReviewAsUser so any concurrent material edit is surfaced cleanly
+    // while preserving concurrent STALE triggers, deletions, or newer revisions untouched.
+    const latestView = await getIssueReviewAsUser(issue.id);
+    if (latestView.ok && latestView.exists) {
+      return { ok: true, commentId: posted.commentId, record: latestView.record };
+    }
+    return {
+      ok: true,
+      commentId: posted.commentId,
+      record: {
+        ...latestStored,
+        lastCommentId: commentMeta.lastCommentId,
+        lastCommentAtIso: commentMeta.lastCommentAtIso,
+      },
+    };
   }
 
   async function markIssueReviewStaleFromTrigger(params: {

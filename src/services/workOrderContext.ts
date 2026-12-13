@@ -33,10 +33,12 @@ export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<
 
     let intervalsCsv: WorkOrderExtraction['intervalsCsv'] = null;
     let attachmentNote: string | null = null;
+    let attachmentError: string | null = null;
     const picked = pickIntervalCsvAttachment(json.fields?.attachment || []);
 
     if (picked && 'skippedReason' in picked) {
       attachmentNote = picked.skippedReason;
+      attachmentError = picked.skippedReason;
     } else if (picked) {
       const contentRes = await api
         .asUser()
@@ -49,6 +51,7 @@ export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<
         attachmentNote = `Interval readings loaded from attachment ${picked.filename}.`;
       } else {
         attachmentNote = `Attachment ${picked.filename} could not be read (HTTP ${contentRes.status}).`;
+        attachmentError = attachmentNote;
       }
     }
 
@@ -57,6 +60,7 @@ export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<
       descriptionText: adfToPlainText(json.fields?.description),
       intervalsCsv,
       attachmentNote,
+      attachmentError,
     });
   } catch {
     return null;

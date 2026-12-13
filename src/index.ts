@@ -327,15 +327,36 @@ export function createMeterTraceRuntime(deps: {
     let contextReread = false;
     if (deps.readWorkOrderContext) {
       const extraction = await deps.readWorkOrderContext(found.issue.id);
-      if (extraction) {
-        const merged = mergeWorkOrderIntoInput(found.record.input, extraction);
-        input = merged.input;
-        inputChanges = merged.changes;
-        missingFromWorkOrder = merged.missingFromWorkOrder;
-        csvErrors = merged.csvErrors;
-        reverifyNote = describeInputChanges(found.issue.key, merged);
-        contextReread = true;
+      if (!extraction) {
+        return {
+          ok: false,
+          status: 502,
+          error: `Could not re-read live work-order context from ${found.issue.key}. Release gate remains unchanged; try again.`,
+        };
       }
+      if (extraction.attachmentError) {
+        return {
+          ok: false,
+          status: 422,
+          error: `Cannot clear verification on ${found.issue.key}: ${extraction.attachmentError} Fix the attachment and re-verify.`,
+          csvErrors: [extraction.attachmentError],
+        };
+      }
+      const merged = mergeWorkOrderIntoInput(found.record.input, extraction);
+      if (merged.csvErrors.length > 0) {
+        return {
+          ok: false,
+          status: 422,
+          error: `Cannot clear verification on ${found.issue.key}: attached interval CSV failed validation (${merged.csvErrors[0]}). Fix the CSV attachment and re-verify.`,
+          csvErrors: merged.csvErrors,
+        };
+      }
+      input = merged.input;
+      inputChanges = merged.changes;
+      missingFromWorkOrder = merged.missingFromWorkOrder;
+      csvErrors = merged.csvErrors;
+      reverifyNote = describeInputChanges(found.issue.key, merged);
+      contextReread = true;
     }
 
     const saved = await deps.store.saveAndRecheckIssueReview({

@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
 } from 'lucide-react';
 import { formatIntervalsAsCsv } from '../../../src/domain/csvParser';
 import {
@@ -244,7 +245,13 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
           role="status"
         >
           <div className="banner-body">
-            <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
+            {actionNotice.tone === 'pass' ? (
+              <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
+            ) : actionNotice.tone === 'fail' ? (
+              <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
+            ) : (
+              <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
+            )}
             <p className="banner-desc">{actionNotice.text}</p>
           </div>
         </div>
@@ -480,7 +487,16 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
                   type="button"
                   className="btn btn-navy"
                   onClick={onPostJiraComment}
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    record.sourceState === 'STALE_SOURCE_UPDATED' ||
+                    record.sourceState === 'SOURCE_DELETED'
+                  }
+                  title={
+                    record.sourceState === 'STALE_SOURCE_UPDATED' || record.sourceState === 'SOURCE_DELETED'
+                      ? 'Re-verify against Jira before posting a verification note.'
+                      : undefined
+                  }
                 >
                   <MessageSquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
                   Post verification note to Jira issue
@@ -808,6 +824,7 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
                     <th>Proposed cutover</th>
                     <th>Misassigned</th>
                     <th>Changed rows</th>
+                    <th>Jira inputs re-read</th>
                     <th>Input digest</th>
                   </tr>
                 </thead>
@@ -824,6 +841,24 @@ export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
                         {rev.misassignedIntervalCount} ({formatKwhFromWh(rev.misassignedWh)})
                       </td>
                       <td className="mono-data">{rev.changedIntervalCount}</td>
+                      <td>
+                        {rev.inputChangesFromJira && rev.inputChangesFromJira.length > 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            {rev.inputChangesFromJira.map((chg, idx) => (
+                              <span
+                                key={`${chg.field}-${idx}`}
+                                className="mono-data"
+                                style={{ fontSize: 12 }}
+                                title={chg.evidence}
+                              >
+                                {chg.label}: {chg.from} → {chg.to}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="field-hint">—</span>
+                        )}
+                      </td>
                       <td className="mono-data" title={rev.inputDigest}>
                         {rev.inputDigest.slice(0, 12)}
                       </td>

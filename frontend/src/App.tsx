@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Activity, FilePlus2, FileText, FolderSearch, PlayCircle, ShieldAlert } from 'lucide-react';
 import { formatIntervalsAsCsv, parseIntervalCsv } from '../../src/domain/csvParser';
 import { formatKwhFromWh, MeterEvaluationInput } from '../../src/domain/meterReplayEngine';
@@ -38,26 +38,30 @@ export const App: React.FC = () => {
     text: string;
   } | null>(null);
 
-  // New issue-bound review creation form state (used when an issue has no saved review yet)
-  const [newNmi, setNewNmi] = useState('NMI-4102938471 / MTR-8842');
-  const [newOldReg, setNewOldReg] = useState('REG-A1');
-  const [newNewReg, setNewNewReg] = useState('REG-B2');
-  const [newAuthCutover, setNewAuthCutover] = useState(PRIMARY_SAMPLE_INPUT.authorizedCutoverIso || '');
-  const [newPropCutover, setNewPropCutover] = useState(PRIMARY_SAMPLE_INPUT.proposedCutoverIso || '');
-  const [newCsv, setNewCsv] = useState(() => formatIntervalsAsCsv(PRIMARY_SAMPLE_INPUT.intervals));
+  // New issue-bound review creation form state (used when an issue has no saved review yet).
+  // Starts blank so missing fields on a real work order are never silently backfilled with sample data.
+  const [newNmi, setNewNmi] = useState('');
+  const [newOldReg, setNewOldReg] = useState('');
+  const [newNewReg, setNewNewReg] = useState('');
+  const [newAuthCutover, setNewAuthCutover] = useState('');
+  const [newPropCutover, setNewPropCutover] = useState('');
+  const [newCsv, setNewCsv] = useState('');
   const [newFormError, setNewFormError] = useState<string | null>(null);
   const [workOrderContext, setWorkOrderContext] = useState<WorkOrderExtraction | null>(null);
+  const openIssueReqSeq = useRef(0);
 
-  // Prefill the binding form from the Jira work order itself (summary, description, CSV attachment).
+  // Prefill the binding form strictly from the Jira work order (summary, description, CSV attachment).
+  // Missing fields are cleared rather than guessed or inherited from sample data / prior tickets.
   useEffect(() => {
-    if (!pendingIssue || !workOrderContext) return;
+    if (!pendingIssue) return;
     const c = workOrderContext;
-    if (c.nmiOrMeterId) setNewNmi(c.nmiOrMeterId.value);
-    if (c.oldRegisterId) setNewOldReg(c.oldRegisterId.value);
-    if (c.newRegisterId) setNewNewReg(c.newRegisterId.value);
-    if (c.authorizedCutoverIso) setNewAuthCutover(c.authorizedCutoverIso.value);
-    if (c.proposedCutoverIso) setNewPropCutover(c.proposedCutoverIso.value);
-    if (c.intervalsCsv) setNewCsv(c.intervalsCsv.csvText.trim());
+    setNewNmi(c?.nmiOrMeterId?.value ?? '');
+    setNewOldReg(c?.oldRegisterId?.value ?? '');
+    setNewNewReg(c?.newRegisterId?.value ?? '');
+    setNewAuthCutover(c?.authorizedCutoverIso?.value ?? '');
+    setNewPropCutover(c?.proposedCutoverIso?.value ?? '');
+    setNewCsv(c?.intervalsCsv ? c.intervalsCsv.csvText.trim() : '');
+    setNewFormError(null);
   }, [pendingIssue, workOrderContext]);
 
   const loadBootstrap = async () => {
@@ -151,11 +155,13 @@ export const App: React.FC = () => {
 
   const handleOpenIssue = async (issueKey: string) => {
     if (!issueKey.trim()) return;
+    const reqId = ++openIssueReqSeq.current;
     setBusy(true);
     setLookupError(null);
     setActionNotice(null);
     try {
       const res = await openIssueReview(issueKey.trim());
+      if (reqId !== openIssueReqSeq.current) return;
       setActiveDependencyContext(res.dependencyContext);
       setWorkOrderContext(res.workOrderContext ?? null);
       if (res.issueLookup && res.issueLookup.ok && res.issueLookup.exists) {
@@ -168,17 +174,23 @@ export const App: React.FC = () => {
         setLookupError(res.issueLookup.error);
       }
     } finally {
-      setBusy(false);
+      if (reqId === openIssueReqSeq.current) {
+        setBusy(false);
+      }
     }
   };
 
   const handleCreateIssueBoundReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingIssue) return;
-    const parsed = parseIntervalCsv(newCsv);
-    if (!parsed.ok) {
-      setNewFormError(parsed.errors.join(' '));
-      return;
+    let intervals: MeterEvaluationInput['intervals'] = [];
+    if (newCsv.trim()) {
+      const parsed = parseIntervalCsv(newCsv);
+      if (!parsed.ok) {
+        setNewFormError(parsed.errors.join(' '));
+        return;
+      }
+      intervals = parsed.intervals;
     }
     setNewFormError(null);
     setBusy(true);
@@ -186,12 +198,12 @@ export const App: React.FC = () => {
       const res = await saveIssueReview({
         issueIdOrKey: pendingIssue.id,
         input: {
-          nmiOrMeterId: newNmi.trim(),
+          nmiOrMeterId: newNmi.trim() || pendingIssue.key,
           oldRegisterId: newOldReg.trim(),
           newRegisterId: newNewReg.trim(),
           authorizedCutoverIso: newAuthCutover.trim() || null,
           proposedCutoverIso: newPropCutover.trim() || null,
-          intervals: parsed.intervals,
+          intervals,
         },
       });
       if (res.ok) {
@@ -223,11 +235,17 @@ export const App: React.FC = () => {
         setActiveRecord(res.record);
         if (res.dependencyContext) setActiveDependencyContext(res.dependencyContext);
         const ev = res.record.latestEvaluation;
+        const failParts = [
+          ev.misassignedIntervalCount > 0 ? `${ev.misassignedIntervalCount} misassigned` : '',
+          ev.overlapCount > 0 ? `${ev.overlapCount} overlap` : '',
+          ev.gapCount > 0 ? `${ev.gapCount} gap` : '',
+          ev.duplicateCount > 0 ? `${ev.duplicateCount} duplicate` : '',
+        ].filter(Boolean);
         const gateSummary =
           ev.status === 'PASSED'
             ? 'Gate: CLEAR.'
             : ev.status === 'FAILED'
-              ? `Gate: BLOCKED (${ev.misassignedIntervalCount} misassigned intervals).`
+              ? `Gate: BLOCKED (${failParts.join(', ') || 'replay failed'}).`
               : 'Gate: BLOCKED (insufficient evidence).';
         const base =
           res.reverifyNote || `Re-verified against live Jira issue ${res.record.jiraIssueKey}.`;
@@ -514,7 +532,7 @@ export const App: React.FC = () => {
                         </td>
                         <td className="context-evidence">
                           {workOrderContext.attachmentNote ||
-                            'No interval CSV attached to this issue. Installation sample readings are prefilled; paste your meter data below.'}
+                            'No interval CSV attached to this issue. Paste interval readings below, or run now to record INSUFFICIENT_EVIDENCE and keep the release gate BLOCKED.'}
                         </td>
                       </tr>
                     </tbody>
@@ -537,7 +555,7 @@ export const App: React.FC = () => {
                       className="input mono-data"
                       value={newNmi}
                       onChange={(e) => setNewNmi(e.target.value)}
-                      required
+                      placeholder="e.g. NMI-6203394810 / MTR-9120"
                     />
                   </div>
                   <div className="field">
@@ -547,7 +565,7 @@ export const App: React.FC = () => {
                       className="input mono-data"
                       value={newOldReg}
                       onChange={(e) => setNewOldReg(e.target.value)}
-                      required
+                      placeholder="e.g. REG-K4"
                     />
                   </div>
                   <div className="field">
@@ -557,7 +575,7 @@ export const App: React.FC = () => {
                       className="input mono-data"
                       value={newNewReg}
                       onChange={(e) => setNewNewReg(e.target.value)}
-                      required
+                      placeholder="e.g. REG-K7"
                     />
                   </div>
                   <div className="field">
@@ -567,7 +585,7 @@ export const App: React.FC = () => {
                       className="input mono-data"
                       value={newAuthCutover}
                       onChange={(e) => setNewAuthCutover(e.target.value)}
-                      required
+                      placeholder="2026-12-11T14:00:00+10:00"
                     />
                   </div>
                   <div className="field">
@@ -577,7 +595,7 @@ export const App: React.FC = () => {
                       className="input mono-data"
                       value={newPropCutover}
                       onChange={(e) => setNewPropCutover(e.target.value)}
-                      required
+                      placeholder="2026-12-11T14:20:00+10:00"
                     />
                   </div>
                 </div>
@@ -592,6 +610,7 @@ export const App: React.FC = () => {
                     rows={7}
                     value={newCsv}
                     onChange={(e) => setNewCsv(e.target.value)}
+                    placeholder="interval_start,wh,duration_minutes&#10;2026-12-11T13:30:00+10:00,500,5"
                   />
                 </div>
 
@@ -604,6 +623,19 @@ export const App: React.FC = () => {
                     <FilePlus2 size={14} strokeWidth={1.75} aria-hidden="true" />
                     Run &amp; bind review to {pendingIssue.key}
                   </button>
+                  {!newCsv.trim() && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setNewCsv(formatIntervalsAsCsv(PRIMARY_SAMPLE_INPUT.intervals));
+                        setNewFormError(null);
+                      }}
+                    >
+                      Load sample CSV (manual test)
+                    </button>
+                  )}
                 </div>
               </form>
             </section>

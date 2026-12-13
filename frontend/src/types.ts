@@ -3,9 +3,10 @@ import {
   MeterEvaluationResult,
   ReviewStatus,
 } from '../../src/domain/meterReplayEngine';
+import type { InputChange } from '../../src/domain/reverify';
 import type { WorkOrderExtraction } from '../../src/domain/workOrderExtractor';
 
-export type { WorkOrderExtraction };
+export type { InputChange, WorkOrderExtraction };
 
 export type ReviewSourceState =
   | 'SAMPLE_SANDBOX'
@@ -27,6 +28,7 @@ export interface ReviewRevisionEntry {
   inputDigest: string;
   summaryHeadline: string;
   sourceIssueUpdatedAt: string | null;
+  inputChangesFromJira?: InputChange[];
 }
 
 export interface StoredReviewRecord {

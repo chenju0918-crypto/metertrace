@@ -167,7 +167,7 @@ export function parseStrictIsoWithOffset(
   if (tz !== 'Z') {
     const tzHours = Number(tz.slice(1, 3));
     const tzMins = Number(tz.slice(4, 6));
-    if (tzHours > 14 || tzMins > 59) {
+    if (tzHours > 14 || tzMins > 59 || (tzHours === 14 && tzMins > 0)) {
       return {
         ok: false,
         code: 'INVALID_TIMESTAMP',

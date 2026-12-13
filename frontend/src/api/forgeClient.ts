@@ -423,6 +423,12 @@ export async function postIssueComment(
   if (!prev) {
     return { ok: false, error: `Save a review on ${meta.key} before posting an evidence note.` };
   }
+  if (prev.sourceState === 'STALE_SOURCE_UPDATED' || prev.sourceState === 'SOURCE_DELETED') {
+    return {
+      ok: false,
+      error: `Cannot post verification evidence for ${meta.key} while the review is stale. Re-verify against Jira first.`,
+    };
+  }
   const now = new Date().toISOString();
   const next: StoredReviewRecord = {
     ...prev,
