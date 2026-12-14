@@ -62,7 +62,7 @@ MeterTrace separates **portfolio discovery** from **authoritative workflow enfor
 2. **Enforced Jira workflow gate (`jira:workflowValidator`, authoritative):**
    - Attach **MeterTrace settlement release gate** to any release transition (for example *Release for settlement*).
    - Reads the authoritative verification record directly from **Forge KVS** (`issue:<issueId>`), never from the user-editable Jira issue property.
-   - **Race-free live freshness check:** Even when KVS shows `CLEAR`, the validator queries the live Jira issue (`api.asApp().requestJira`) and compares its live SHA-256 `materialFingerprint` against `record.sourceMaterialFingerprint` before returning `{ result: true }`. This closes the window between a material Jira edit and asynchronous `avi:jira:updated:issue` trigger delivery.
+   - **Live Jira freshness check:** Even when KVS shows `CLEAR`, the validator queries the live Jira issue (`api.asApp().requestJira`) and compares its live SHA-256 `materialFingerprint` against `record.sourceMaterialFingerprint` before returning `{ result: true }`. This closes the window between a material Jira edit and asynchronous `avi:jira:updated:issue` trigger delivery.
    - **Strictly fail-closed:** Blocks the transition with exact diagnostic counts (misassigned intervals + kWh, overlaps, gaps, duplicates, staleness reason, or insufficient evidence) and revision tag (`Rev #N, sha256:...`) whenever KVS is unreadable, live Jira state is unavailable, or the gate is anything other than fresh `CLEAR`.
 
 ---
