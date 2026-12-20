@@ -2,6 +2,7 @@ import api, { route } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { parseIntervalCsv } from '../domain/csvParser';
 import {
+  POLICY_VERSION,
   evaluateMeterChange,
   formatKwhFromWh,
   formatWh,
@@ -281,7 +282,8 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     let nextRecord = existing;
     const issueMovedOrRenamed =
       existing.jiraIssueKey !== issue.key || existing.jiraIssueSummary !== issue.summary;
-    const issueUpdatedAfterReview = workOrderChangedSinceReview(existing, issue);
+    const outdated = existing.latestEvaluation.policyVersion !== POLICY_VERSION;
+    const issueUpdatedAfterReview = outdated || workOrderChangedSinceReview(existing, issue);
 
     if (issueMovedOrRenamed || (issueUpdatedAfterReview && existing.sourceState === 'FRESH')) {
       nextRecord = {
@@ -290,7 +292,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
         jiraIssueSummary: issue.summary,
         jiraIssueStatus: issue.statusName,
         sourceState: issueUpdatedAfterReview ? 'STALE_SOURCE_UPDATED' : existing.sourceState,
-        staleReason: issueUpdatedAfterReview
+        staleReason: outdated ? "Evidence rules changed. Re-verify against Jira." : issueUpdatedAfterReview
           ? `Jira issue ${issue.key} was modified (${issue.updated}) after the last saved verification.`
           : existing.staleReason,
         staleDetectedAtIso: issueUpdatedAfterReview
@@ -318,6 +320,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     issueIdOrKey: string;
     accountId: string;
     input: Omit<MeterEvaluationInput, 'reviewId'> & { reviewId?: string };
+    expectedFingerprint?: string;
     inputChangesFromJira?: InputChange[];
   }): Promise<
     | { ok: true; record: StoredReviewRecord; issue: JiraIssueSnapshot }
@@ -333,6 +336,9 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     const existing = await adapters.get<StoredReviewRecord>(key);
     const now = new Date().toISOString();
 
+    if (params.expectedFingerprint && params.expectedFingerprint !== issue.materialFingerprint) {
+      return { ok: false, status: 409, error: 'Work order changed during verification. Reload and retry.' };
+    }
     const fullInput: MeterEvaluationInput = {
       ...params.input,
       reviewId: `JIRA-${issue.id}`,
@@ -386,8 +392,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
         record = {
           ...draftRecord,
           sourceIssueUpdatedAt: refreshed.issue.updated,
-          sourceMaterialFingerprint:
-            refreshed.issue.materialFingerprint || draftRecord.sourceMaterialFingerprint || null,
+          // Keep the fingerprint of the evidence actually evaluated.
         };
       }
     }
@@ -407,7 +412,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
         continue;
       }
       const issue = jiraLookup.issue;
-      const isStale = rec.sourceState === 'FRESH' && workOrderChangedSinceReview(rec, issue);
+      const isStale = rec.sourceState === 'FRESH' && (rec.latestEvaluation.policyVersion !== POLICY_VERSION || workOrderChangedSinceReview(rec, issue));
 
       accessible.push({
         ...rec,

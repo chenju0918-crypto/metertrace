@@ -31,6 +31,7 @@ export interface WorkOrderExtraction {
   attachmentNote: string | null;
   /** Set when a CSV attachment existed on the issue but could not be read or exceeded size limits. */
   attachmentError?: string | null;
+  materialFingerprint?: string;
   missingFields: string[];
 }
 

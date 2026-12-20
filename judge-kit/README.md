@@ -9,7 +9,7 @@ Install MeterTrace with the Forge installation link from the Devpost submission.
 keys, external services or paid AI credits are needed (Runs on Atlassian eligible).
 
 ## 1. 30-second check (empty site)
-Open **Apps -> MeterTrace** and click **Open sample review**. Expected: total ledger delta
+Open **Apps -> MeterTrace** and choose **Create sample review** (or **Open sample review** for a returning user). Expected: total ledger delta
 `0.000 kWh`, energy on wrong register `3.000 kWh` (6 intervals).
 
 ## 2. Build the check from a real work order
@@ -27,6 +27,14 @@ Expected result:
 | Total ledger delta | 0.000 kWh |
 | Energy on wrong register | **2.151 kWh** (4 intervals) |
 | Status / gate | FAILED / BLOCKED |
+
+### Challenge the result with a second ticket
+
+Repeat step 2 on a **new issue** with only [the incomplete CSV](MTR-9120_missing_window.csv).
+It omits 14:00, 14:05, 14:10 and 14:15 local time. The remaining 14 rows show zero
+misassignments. The expected result is **INSUFFICIENT_EVIDENCE / BLOCKED**.
+The missing rows account for 536 + 551 + 537 + 527 = 2,151 Wh in the complete export.
+A reviewer should request the missing reads before deciding whether to release.
 
 ## 3. Fix the work order, then ship with confidence
 1. Replace the description with [work-order-description-corrected.txt](work-order-description-corrected.txt)

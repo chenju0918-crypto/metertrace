@@ -11,7 +11,7 @@
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { computeMaterialFingerprint } from './domain/materialChange';
-import { formatKwhFromWh } from './domain/meterReplayEngine';
+import { POLICY_VERSION, formatKwhFromWh } from './domain/meterReplayEngine';
 import { computeReleaseGate } from './domain/releaseGate';
 import { adfToPlainText } from './domain/workOrderExtractor';
 import { workOrderChangedSinceReview, type StoredReviewRecord } from './services/reviewStore';
@@ -119,6 +119,9 @@ export function createReleaseValidator(deps: {
     const tag = revisionTag(record);
 
     if (gate === 'CLEAR') {
+      if (ev.policyVersion !== POLICY_VERSION) {
+        return { result: false, errorMessage: 'MeterTrace: evidence rules changed. Re-verify against Jira before release.' };
+      }
       if (deps.getLiveIssueFreshness) {
         let live: LiveIssueFreshness | null = null;
         try {

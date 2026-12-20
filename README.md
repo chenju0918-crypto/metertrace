@@ -1,5 +1,25 @@
 # MeterTrace
 
+**Can you make the error disappear by removing four rows?** Try the [judge kit](judge-kit/README.md).
+
+| MTR-9120 evidence | Wrong register | Decision |
+| --- | ---: | --- |
+| 18 reads, proposed cutover 20 minutes late | 2.151 kWh | Hold and correct the time |
+| 14 reads, disputed window omitted | Unknown | Hold and request a complete export |
+| 18 reads, corrected time | 0.000 kWh | Clear the configured Jira transition |
+
+A metering analyst can inspect each assignment in Jira before approving a work order.
+The control covers the supplied export and checks continuity and cutover alignment.
+It cannot detect an omitted outer period without an independent expected range.
+It does not write to a billing system or estimate missing readings.
+
+[AEMO's Metrology Procedure Part B](https://www.aemo.com.au/-/media/files/electricity/nem/retail_and_metering/market_settlement_and_transfer_solutions/2026/metrology-procedure-part-b-v8-11.pdf)
+describes validation and substitution of metering data. This example uses synthetic data
+and demonstrates a review control, without claiming market certification or measured savings.
+
+After upgrading, re-verify existing Jira reviews before release. The workflow checks the
+current policy even if the indexed Jira property still reflects a previous review.
+
 **Verify electricity meter cutovers against Jira work orders and interval readings—and enforce the settlement release gate inside Jira workflows.**
 
 Built on **Atlassian Forge** (`nodejs24.x`, **Runs on Atlassian Eligible**) for **Codegeist 2026: Build with context. Ship with confidence.** (*Apps for Specialized Industries* + *Best App with Atlassian MCP*).
@@ -61,7 +81,7 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ---
 
-## Key Capabilities (`v2.2.0`)
+## Key Capabilities (`v2.3.0`)
 
 - **Build with context (`src/domain/workOrderExtractor.ts`, `src/services/workOrderContext.ts`)**: Reads the Jira issue as the current user (`summary`, ADF `description`, and CSV/TSV attachments `<= 512 KB`) and proposes meter/NMI, outgoing/incoming registers, authorized cutover, proposed standing-data timestamp, and interval reads with exact quoted source sentences. Missing inputs are flagged and left blank—never guessed or backfilled from sample data.
 - **Live-fingerprint workflow-enforced release gate (`jira:workflowValidator`, `src/releaseValidator.ts`)**: Attach *MeterTrace settlement release gate* to a release transition (e.g. *Release for settlement*). The validator reads the authoritative record directly from **Forge KVS** (never the user-editable issue property), verifies the live Jira issue's SHA-256 material fingerprint via `api.asApp().requestJira` to close the async trigger delivery window, and fails closed with exact defect counts (misassigned kWh, overlaps, gaps, duplicates, staleness, or insufficient evidence) and revision digest.
@@ -80,7 +100,7 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ---
 
-## Automated Verification & Test Matrix (`45 / 45` Passing)
+## Automated Verification & Test Matrix (`58 / 58` Passing)
 
 Run locally with `npm run typecheck`, `npm test`, and `npm run build:frontend`:
 
@@ -89,10 +109,11 @@ Run locally with `npm run typecheck`, `npm test`, and `npm run build:frontend`:
 | `tests/meterReplayEngine.test.ts` | 7 | `0.000 kWh` net delta vs `3.000 kWh` misassignment, stepwise `10:30Z -> 10:15Z -> 10:00Z` row diffs & SHA-256 digests, half-open `[start, end)` boundary, mixed `+10:00`/`Z` offsets, overlaps/gaps/duplicates, `INSUFFICIENT_EVIDENCE` validation, CSV round-trip |
 | `tests/workOrderContext.test.ts` | 6 | Sentence-provenance extraction from summary/description, zero-guessing on missing fields, verbatim UTC offset preservation, ADF flattening, CSV attachment selection & 512 KB cap, release gate collapse |
 | `tests/actionsAndSecurity.test.ts` | 3 | Per-caller `sample:<accountId>` isolation, Jira key rename survival (`GRID-42 -> OPS-99`), `api.asUser()` authorization blocking, `selfGenerated` event filtering, read-only MCP action invariants |
-| `tests/releaseValidator.test.ts` | 6 | Blocks unverified issues, misassigned kWh, stale reviews, insufficient evidence; allows only fresh `CLEAR`; fails closed on storage error or missing issue ID |
-| `tests/reverifyAndStale.test.ts` | 10 | Live re-read merge & `from -> to` diff provenance, CSV edit detection, material-change field filtering vs non-material edits (status/assignee/priority), SHA-256 material fingerprint stability, ephemeral anonymous agent calls |
+| `tests/releaseValidator.test.ts` | 7 | Blocks unverified issues, misassigned kWh, stale reviews, insufficient evidence; allows only fresh `CLEAR`; fails closed on storage error or missing issue ID |
+| `tests/reverifyAndStale.test.ts` | 13 | Live re-read merge & `from -> to` diff provenance, CSV edit detection, material-change field filtering vs non-material edits (status/assignee/priority), SHA-256 material fingerprint stability, ephemeral anonymous agent calls |
 | `tests/securityAndEdgeCases.test.ts` | 13 | `409 Conflict` anti-bypass on stale comment posting, concurrent material edit guard, isolated `comment:<issueId>` non-clobbering & non-resurrection guarantees (fingerprinted & legacy), live Jira fingerprint freshness check in `jira:workflowValidator`, fail-closed validator on Jira error, accurate overlap/gap/duplicate validator wording, fail-closed `422`/`502` re-verify on corrupt/oversized/unreadable CSV, Judge Kit negative case (`MTR-7731`), Excel UTF-8 BOM CSV, `+14:30` offset rejection, unauthorized caller blocks across MCP & re-verify |
-| **Total** | **45** | **45 / 45 pass (`0` failures), `tsc --noEmit` clean, `vite build` clean** |
+| `tests/window.test.ts` | 9 | Missing reads, overlap, duration, alignment and controls |
+| **Total** | **58** | **58 / 58 pass (`0` failures), `tsc --noEmit` clean, `vite build` clean** |
 
 ---
 
@@ -127,7 +148,7 @@ Run locally with `npm run typecheck`, `npm test`, and `npm run build:frontend`:
 ## Local Development & Verification
 
 ```bash
-# Install dependencies, run backend typecheck, and run all 45 tests
+# Install dependencies, run backend typecheck, and run all 58 tests
 npm install
 npm run typecheck
 npm test

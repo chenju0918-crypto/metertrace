@@ -1,3 +1,4 @@
+import { computeMaterialFingerprint } from '../domain/materialChange';
 import api, { route } from '@forge/api';
 import {
   adfToPlainText,
@@ -55,13 +56,19 @@ export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<
       }
     }
 
-    return extractWorkOrderContext({
+    const extracted = extractWorkOrderContext({
       summary: json.fields?.summary || '',
       descriptionText: adfToPlainText(json.fields?.description),
       intervalsCsv,
       attachmentNote,
       attachmentError,
     });
+    extracted.materialFingerprint = computeMaterialFingerprint({
+      summary: json.fields?.summary || '',
+      descriptionText: adfToPlainText(json.fields?.description),
+      attachments: json.fields?.attachment || [],
+    });
+    return extracted;
   } catch {
     return null;
   }

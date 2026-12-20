@@ -101,3 +101,12 @@ test('release validator fails closed when storage cannot be read or the issue is
   assert.equal((await broken(event)).result, false);
   assert.equal((await broken({})).result, false);
 });
+
+
+test('previous policy cannot authorize release after upgrade', async () => {
+  const record = recordFor({ ...PRIMARY_SAMPLE_INPUT, proposedCutoverIso: PRIMARY_SAMPLE_INPUT.authorizedCutoverIso });
+  record.latestEvaluation.policyVersion = 'metertrace-policy-v1';
+  const result = await createReleaseValidator({ getRecord: async () => record })(event);
+  assert.equal(result.result, false);
+  assert.match(result.errorMessage || '', /rules changed/);
+});

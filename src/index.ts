@@ -282,7 +282,22 @@ export function createMeterTraceRuntime(deps: {
       return { ok: false, status: 400, error: 'Meter evaluation input is required.' };
     }
 
+    const candidate = { ...payload.input, reviewId: 'preview' };
+    let expectedFingerprint: string | undefined;
+    if (evaluateMeterChange(candidate).status === 'PASSED') {
+      const live = await deps.readWorkOrderContext?.(issueIdOrKey);
+      if (!live || live.attachmentError || live.missingFields.length) {
+        return { ok: false, status: 422, error: 'To clear release, complete the Jira description and attach the interval CSV.' };
+      }
+      const diff = mergeWorkOrderIntoInput(candidate, live);
+      if (candidate.authorizedSegments?.length || candidate.proposedSegments?.length ||
+          diff.changes.length || diff.csvErrors.length || diff.missingFromWorkOrder.length) {
+        return { ok: false, status: 409, error: 'Inputs differ from Jira. Correct the work order, then re-verify against Jira.' };
+      }
+      expectedFingerprint = live.materialFingerprint;
+    }
     const saved = await deps.store.saveAndRecheckIssueReview({
+      expectedFingerprint,
       issueIdOrKey,
       accountId,
       input: payload.input,
@@ -324,6 +339,7 @@ export function createMeterTraceRuntime(deps: {
     let reverifyNote: string | null = null;
     let missingFromWorkOrder: string[] = [];
     let csvErrors: string[] = [];
+    let expectedFingerprint: string | undefined;
     let contextReread = false;
     if (deps.readWorkOrderContext) {
       const extraction = await deps.readWorkOrderContext(found.issue.id);
@@ -351,7 +367,12 @@ export function createMeterTraceRuntime(deps: {
           csvErrors: merged.csvErrors,
         };
       }
-      input = merged.input;
+      if (extraction.missingFields.length || merged.missingFromWorkOrder.length) {
+        const missing = [...new Set([...extraction.missingFields, ...merged.missingFromWorkOrder])];
+        return { ok: false, status: 422, error: 'Restore missing Jira evidence: ' + missing.join(', ') };
+      }
+      expectedFingerprint = extraction.materialFingerprint;
+      input = { ...merged.input, authorizedSegments: undefined, proposedSegments: undefined };
       inputChanges = merged.changes;
       missingFromWorkOrder = merged.missingFromWorkOrder;
       csvErrors = merged.csvErrors;
@@ -363,6 +384,7 @@ export function createMeterTraceRuntime(deps: {
       issueIdOrKey: found.issue.id,
       accountId,
       input,
+      expectedFingerprint,
       inputChangesFromJira: inputChanges,
     });
     if (!saved.ok) {

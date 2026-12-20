@@ -128,7 +128,7 @@ test('blocked gate explains insufficient evidence separately from misassignment'
 // Runtime: live re-verify, stale filtering, anonymous agent calls
 // ---------------------------------------------------------------------------
 
-function createFixture() {
+function createFixture(withCsv = true) {
   const kvsMap = new Map<string, unknown>();
   let description = DESCRIPTION_1030;
   const csvText = formatIntervalsAsCsv(PRIMARY_SAMPLE_INPUT.intervals);
@@ -166,7 +166,7 @@ function createFixture() {
       note: 'Simulated',
       dependencies: [],
     }),
-    readWorkOrderContext: async () => extractionFrom(description, csvText),
+    readWorkOrderContext: async () => extractionFrom(description, withCsv ? csvText : undefined),
   });
 
   return {
@@ -253,4 +253,24 @@ test('agent calls without a caller identity get an in-memory sample and never wr
   )) as Record<string, unknown>;
   assert.equal(sim.status, 'PASSED');
   assert.equal([...fx.kvsMap.keys()].some((k) => k.startsWith('sample:')), false);
+});
+
+
+for (const kind of ['removed CSV', 'removed timestamp']) {
+  test('live recheck refuses cached evidence after ' + kind, async () => {
+    const fx = createFixture(kind !== 'removed CSV');
+    await fx.store.saveAndRecheckIssueReview({issueIdOrKey:'GRID-42',accountId:'reviewer-1',input:PRIMARY_SAMPLE_INPUT});
+    fx.editDescription(kind === 'removed CSV' ? DESCRIPTION_1000 : DESCRIPTION_1000.replace('2026-12-10T10:00:00Z',''), 'fp-2');
+    const result = await fx.runtime.recheckIssueReviewAgainstJira('GRID-42','reviewer-1');
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.status, 422);
+    const found = await fx.store.getIssueReviewAsUser('GRID-42');
+    assert.ok(found.ok && found.exists && found.record.revisions.length === 1);
+  });
+}
+test('concurrent edit between extraction and save invalidates the snapshot', async () => {
+  const fx = createFixture();
+  const result = await fx.store.saveAndRecheckIssueReview({issueIdOrKey:'GRID-42',accountId:'reviewer-1',
+    input:PRIMARY_SAMPLE_INPUT,expectedFingerprint:'obsolete'});
+  assert.ok(!result.ok && result.status === 409);
 });

@@ -1,10 +1,11 @@
 import { sha256Hex } from './hash';
 
-export const POLICY_VERSION = 'metertrace-policy-v1';
+export const POLICY_VERSION = 'metertrace-policy-v2';
 
 export type ReviewStatus = 'PASSED' | 'FAILED' | 'INSUFFICIENT_EVIDENCE';
 
 export type FindingCode =
+  | 'INCOMPLETE_READ_WINDOW'
   | 'REGISTER_MISASSIGNMENT'
   | 'OVERLAPPING_MAPPING'
   | 'COVERAGE_GAP'
@@ -391,7 +392,7 @@ export function evaluateMeterChange(
       rawIso: parsedTs.rawTrimmed,
       utcMs: parsedTs.utcMs,
       utcIso: parsedTs.utcIso,
-      durationMinutes: Number.isFinite(item.durationMinutes) && item.durationMinutes > 0 ? Math.trunc(item.durationMinutes) : 5,
+      durationMinutes: item.durationMinutes,
       wh: item.wh,
       inputIndex: i,
     });
@@ -568,6 +569,27 @@ export function evaluateMeterChange(
     deltaWh: r.proposedWh - r.authorizedWh,
   }));
 
+  // A clean replay is only meaningful if the export brackets both changes.
+  // Preserve a proven failure even if part of the series is also missing.
+  if (!findings.some(f => f.severity === 'ERROR') && parsedIntervals.length && canEvaluateSchedules) {
+    const starts = new Set(parsedIntervals.map(r => r.utcMs));
+    const boundary = [...authorizedSegments, ...proposedSegments]
+      .flatMap(s => [s.startMs, s.endMs]).filter(Number.isFinite)
+      .find(t => t <= parsedIntervals[0].utcMs || !starts.has(t));
+    const broken = parsedIntervals.find((r, i) =>
+      !Number.isSafeInteger(r.durationMinutes) || r.durationMinutes <= 0 ||
+      (i > 0 && parsedIntervals[i-1].utcMs + parsedIntervals[i-1].durationMinutes * 60000 !== r.utcMs));
+    if (broken || boundary !== undefined) {
+      findings.push({
+        code: 'INCOMPLETE_READ_WINDOW',
+        severity: 'INSUFFICIENT_EVIDENCE',
+        message: broken
+          ? `Readings are missing, overlap or have invalid duration near ${broken.rawIso}. Attach a continuous export.`
+          : `Include a reading before and one starting at ${new Date(boundary!).toISOString()}. Check interval alignment.`,
+      });
+    }
+  }
+
   const hasInsufficientEvidence =
     findings.some((f) => f.severity === 'INSUFFICIENT_EVIDENCE') || !canEvaluateSchedules || parsedIntervals.length === 0;
   const hasErrors = findings.some((f) => f.severity === 'ERROR');
@@ -599,7 +621,7 @@ export function evaluateMeterChange(
 
   let summaryHeadline: string;
   if (status === 'INSUFFICIENT_EVIDENCE') {
-    summaryHeadline = `Insufficient evidence (${findings.length} input check${findings.length === 1 ? '' : 's'} needed before replay).`;
+    summaryHeadline = findings.find(f => f.code === 'INCOMPLETE_READ_WINDOW')?.message ?? `Insufficient evidence (${findings.length} input check${findings.length === 1 ? '' : 's'} needed before replay).`;
   } else if (status === 'FAILED') {
     const parts: string[] = [];
     if (misassignedIntervalCount > 0) {
