@@ -8,11 +8,7 @@ import type { WorkOrderExtraction } from '../../src/domain/workOrderExtractor';
 
 export type { InputChange, WorkOrderExtraction };
 
-export type ReviewSourceState =
-  | 'SAMPLE_SANDBOX'
-  | 'FRESH'
-  | 'STALE_SOURCE_UPDATED'
-  | 'SOURCE_DELETED';
+export type ReviewSourceState = 'SAMPLE_SANDBOX' | 'FRESH' | 'STALE_SOURCE_UPDATED' | 'SOURCE_DELETED';
 
 export interface ReviewRevisionEntry {
   revisionNumber: number;
@@ -40,6 +36,9 @@ export interface StoredReviewRecord {
   jiraIssueSummary: string | null;
   jiraIssueStatus: string | null;
   sourceIssueUpdatedAt: string | null;
+  sourceMaterialFingerprint?: string | null;
+  sourceFile?: string;
+  indexWarning?: string;
   sourceState: ReviewSourceState;
   staleReason: string | null;
   staleDetectedAtIso: string | null;
@@ -58,6 +57,7 @@ export interface JiraIssueSnapshot {
   summary: string;
   statusName: string;
   updated: string;
+  materialFingerprint?: string;
 }
 
 export interface DependencyContextReport {
@@ -83,6 +83,17 @@ export type IssueLookupResponse =
   | { ok: true; exists: false; issue: JiraIssueSnapshot }
   | { ok: false; status: number; error: string };
 
+export interface RecentReview {
+  reviewId: string;
+  jiraIssueId: string | null;
+  jiraIssueKey: string | null;
+  jiraIssueSummary: string | null;
+  updatedAtIso: string;
+  sourceState: ReviewSourceState;
+  status: ReviewStatus;
+  misassignedWh: number | null;
+}
+
 export interface BootstrapResponse {
   mode: 'GLOBAL_WORKBENCH' | 'ISSUE_PANEL';
   accountId: string;
@@ -92,7 +103,7 @@ export interface BootstrapResponse {
   dependencyContext: DependencyContextReport | null;
   workOrderContext: WorkOrderExtraction | null;
   sampleReview: StoredReviewRecord | null;
-  recentIssueReviews: StoredReviewRecord[];
+  recentIssueReviews: RecentReview[];
   presets: PresetSummary[];
-  runtimeOrigin: 'FORGE_BRIDGE' | 'LOCAL_PREVIEW_SIMULATOR';
+  runtimeOrigin: 'FORGE_BRIDGE' | 'OFFLINE_SAMPLE';
 }

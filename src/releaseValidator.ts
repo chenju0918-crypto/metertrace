@@ -10,14 +10,16 @@
 
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
-import { computeMaterialFingerprint } from './domain/materialChange';
-import { POLICY_VERSION, formatKwhFromWh } from './domain/meterReplayEngine';
+import { decodeRecord } from './services/recordCodec';
+import { computeMaterialFingerprint, isMaterialChange } from './domain/materialChange';
+import { POLICY_VERSION, evaluateMeterChange, formatKwhFromWh } from './domain/meterReplayEngine';
 import { computeReleaseGate } from './domain/releaseGate';
 import { adfToPlainText } from './domain/workOrderExtractor';
 import { workOrderChangedSinceReview, type StoredReviewRecord } from './services/reviewStore';
 
 export interface WorkflowValidatorEvent {
   issue?: { id?: string | number; key?: string };
+  modifiedFields?: Record<string, unknown>;
 }
 
 export interface WorkflowValidatorResult {
@@ -76,6 +78,7 @@ async function fetchLiveIssueFreshnessAsApp(issueId: string): Promise<LiveIssueF
       updated?: string;
     };
   };
+  if (typeof data.fields?.summary !== 'string' || !Array.isArray(data.fields.attachment)) return null;
   return {
     updated: data.fields?.updated || '',
     materialFingerprint: computeMaterialFingerprint({
@@ -94,7 +97,20 @@ export function createReleaseValidator(deps: {
     const issueId = event?.issue?.id !== undefined ? String(event.issue.id) : '';
     const issueLabel = event?.issue?.key || issueId || 'this work order';
     if (!issueId) {
-      return { result: false, errorMessage: 'MeterTrace: the work order could not be identified, so release is blocked.' };
+      return {
+        result: false,
+        errorMessage: 'MeterTrace: the work order could not be identified, so release is blocked.',
+      };
+    }
+
+    // The Jira REST read below sees the persisted issue. A transition screen
+    // may also have unsaved changes. Never approve evidence being edited.
+    const fields = Object.keys(event.modifiedFields || {});
+    if (fields.length && isMaterialChange(fields)) {
+      return {
+        result: false,
+        errorMessage: 'MeterTrace: save work-order edits separately, then re-verify before release.',
+      };
     }
 
     let record: StoredReviewRecord | undefined;
@@ -114,15 +130,58 @@ export function createReleaseValidator(deps: {
       };
     }
 
+    if (
+      record.kind !== 'JIRA_ISSUE' ||
+      record.jiraIssueId !== issueId ||
+      !record.latestEvaluation?.inputDigest ||
+      typeof record.latestEvaluation.inputDigest !== 'string' ||
+      !Array.isArray(record.revisions)
+    ) {
+      return {
+        result: false,
+        errorMessage: 'MeterTrace: this work order needs a valid Jira verification before release.',
+      };
+    }
     const ev = record.latestEvaluation;
     const gate = computeReleaseGate({ status: ev.status, sourceState: record.sourceState });
     const tag = revisionTag(record);
 
     if (gate === 'CLEAR') {
       if (ev.policyVersion !== POLICY_VERSION) {
-        return { result: false, errorMessage: 'MeterTrace: evidence rules changed. Re-verify against Jira before release.' };
+        return {
+          result: false,
+          errorMessage: 'MeterTrace: evidence rules changed. Re-verify against Jira before release.',
+        };
       }
-      if (deps.getLiveIssueFreshness) {
+      const last = record.revisions[0];
+      if (
+        record.sourceState !== 'FRESH' ||
+        !record.sourceMaterialFingerprint ||
+        !deps.getLiveIssueFreshness ||
+        !last ||
+        last.status !== 'PASSED' ||
+        last.inputDigest !== ev.inputDigest
+      ) {
+        return {
+          result: false,
+          errorMessage: 'MeterTrace: the evidence is incomplete. Re-verify against Jira before release.',
+        };
+      }
+      try {
+        const replay = evaluateMeterChange(record.input);
+        if (replay.status !== 'PASSED' || replay.inputDigest !== ev.inputDigest) {
+          return {
+            result: false,
+            errorMessage: 'MeterTrace: the stored readings and verdict differ. Re-verify before release.',
+          };
+        }
+      } catch {
+        return {
+          result: false,
+          errorMessage: 'MeterTrace: verification data could not be replayed. Release is blocked.',
+        };
+      }
+      {
         let live: LiveIssueFreshness | null = null;
         try {
           live = await deps.getLiveIssueFreshness(issueId);
@@ -132,7 +191,7 @@ export function createReleaseValidator(deps: {
             errorMessage: `MeterTrace: live Jira state for ${issueLabel} could not be checked (${tag}). Release is blocked; try again.`,
           };
         }
-        if (!live) {
+        if (!live?.materialFingerprint) {
           return {
             result: false,
             errorMessage: `MeterTrace: live Jira state for ${issueLabel} was unavailable (${tag}). Release is blocked; try again.`,
@@ -160,7 +219,9 @@ export function createReleaseValidator(deps: {
         result: false,
         errorMessage: `MeterTrace: ${issueLabel} changed after the last verification (${tag}). ${
           record.staleReason || ''
-        } Re-verify against Jira before releasing.`.replace(/\s+/g, ' ').trim(),
+        } Re-verify against Jira before releasing.`
+          .replace(/\s+/g, ' ')
+          .trim(),
       };
     }
     if (ev.status === 'FAILED') {
@@ -177,6 +238,7 @@ export function createReleaseValidator(deps: {
 }
 
 export const validate = createReleaseValidator({
-  getRecord: (issueId: string) => kvs.get<StoredReviewRecord>(issueStorageKey(issueId)),
+  getRecord: async (issueId: string) =>
+    decodeRecord<StoredReviewRecord | undefined>(await kvs.get(issueStorageKey(issueId))),
   getLiveIssueFreshness: fetchLiveIssueFreshnessAsApp,
 });

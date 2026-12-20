@@ -20,6 +20,7 @@ function recordFor(
     jiraIssueSummary: 'Replace meter',
     jiraIssueStatus: 'Ready for settlement',
     sourceIssueUpdatedAt: '2026-12-10T10:00:00.000Z',
+    sourceMaterialFingerprint: 'fp-42',
     sourceState,
     staleReason,
     staleDetectedAtIso: null,
@@ -88,7 +89,10 @@ test('release validator blocks insufficient evidence separately from misassignme
 
 test('release validator allows only a fresh, passing verification', async () => {
   const passing = { ...PRIMARY_SAMPLE_INPUT, proposedCutoverIso: '2026-12-10T10:00:00Z' };
-  const validate = createReleaseValidator({ getRecord: async () => recordFor(passing) });
+  const validate = createReleaseValidator({
+    getRecord: async () => recordFor(passing),
+    getLiveIssueFreshness: live,
+  });
   assert.deepEqual(await validate(event), { result: true });
 });
 
@@ -102,11 +106,53 @@ test('release validator fails closed when storage cannot be read or the issue is
   assert.equal((await broken({})).result, false);
 });
 
-
 test('previous policy cannot authorize release after upgrade', async () => {
-  const record = recordFor({ ...PRIMARY_SAMPLE_INPUT, proposedCutoverIso: PRIMARY_SAMPLE_INPUT.authorizedCutoverIso });
+  const record = recordFor({
+    ...PRIMARY_SAMPLE_INPUT,
+    proposedCutoverIso: PRIMARY_SAMPLE_INPUT.authorizedCutoverIso,
+  });
   record.latestEvaluation.policyVersion = 'metertrace-policy-v1';
   const result = await createReleaseValidator({ getRecord: async () => record })(event);
   assert.equal(result.result, false);
   assert.match(result.errorMessage || '', /rules changed/);
+});
+
+async function live() {
+  return { updated: '2026-12-10T10:00:00.000Z', materialFingerprint: 'fp-42' };
+}
+
+test('transition edits to evidence require a separate save and review, including cleared description', async () => {
+  const passing = recordFor({
+    ...PRIMARY_SAMPLE_INPUT,
+    proposedCutoverIso: PRIMARY_SAMPLE_INPUT.authorizedCutoverIso,
+  });
+  const validate = createReleaseValidator({
+    getRecord: async () => passing,
+    getLiveIssueFreshness: live,
+  });
+  for (const field of ['description', 'summary', 'attachment', 'attachments']) {
+    const result = await validate({ ...event, modifiedFields: { [field]: null } });
+    assert.equal(result.result, false);
+    assert.match(result.errorMessage!, /separately/);
+  }
+  assert.equal((await validate({ ...event, modifiedFields: { priority: 'high' } })).result, true);
+});
+
+test('a sample, a different ticket, absent live evidence, and inconsistent passing records cannot release', async () => {
+  const passing = () =>
+    recordFor({ ...PRIMARY_SAMPLE_INPUT, proposedCutoverIso: PRIMARY_SAMPLE_INPUT.authorizedCutoverIso });
+  const reject = async (rec: StoredReviewRecord) => {
+    const check = createReleaseValidator({ getRecord: async () => rec, getLiveIssueFreshness: live });
+    assert.equal((await check(event)).result, false);
+  };
+  await reject({ ...passing(), kind: 'SAMPLE_SANDBOX' });
+  await reject({ ...passing(), jiraIssueId: '10043' });
+  await reject({ ...passing(), sourceMaterialFingerprint: null });
+  await reject({ ...passing(), revisions: [] });
+  await reject({ ...passing(), input: PRIMARY_SAMPLE_INPUT });
+  const changed = passing();
+  changed.input = { ...changed.input, oldRegisterId: 'ANOTHER' };
+  await reject(changed);
+  const check = createReleaseValidator({ getRecord: async () => passing() });
+  assert.equal((await check(event)).result, false);
 });

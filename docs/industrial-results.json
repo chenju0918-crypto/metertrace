@@ -1,0 +1,48 @@
+{
+  "blocked": 1825,
+  "clear": 365,
+  "days": 365,
+  "distinctSourceRows": 35040,
+  "example": {
+    "gate": "BLOCKED",
+    "status": "FAILED",
+    "total": 3950430,
+    "wh": 75210
+  },
+  "exampleVerified": true,
+  "examples": "Work orders, timing, omissions and labels are simulated.",
+  "passedChecks": 2190,
+  "results": {
+    "aligned": {
+      "gate": "CLEAR",
+      "status": "PASSED",
+      "trials": 365
+    },
+    "clipped-edge": {
+      "gate": "BLOCKED",
+      "status": "INSUFFICIENT_EVIDENCE",
+      "trials": 365
+    },
+    "early": {
+      "gate": "BLOCKED",
+      "status": "FAILED",
+      "trials": 365
+    },
+    "hidden-window": {
+      "gate": "BLOCKED",
+      "status": "INSUFFICIENT_EVIDENCE",
+      "trials": 365
+    },
+    "late": {
+      "gate": "BLOCKED",
+      "status": "FAILED",
+      "trials": 365
+    },
+    "partial-fault": {
+      "gate": "BLOCKED",
+      "status": "FAILED",
+      "trials": 365
+    }
+  },
+  "sourceCSV": "9b1cee6f9cb9cd9df2b95814ca90a9a2ff15b7f5f1fba0fae3c643e82072eacc"
+}

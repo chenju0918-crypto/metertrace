@@ -1,705 +1,464 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Activity, FilePlus2, FileText, FolderSearch, PlayCircle, ShieldAlert } from 'lucide-react';
-import { formatIntervalsAsCsv, parseIntervalCsv } from '../../src/domain/csvParser';
-import { formatKwhFromWh, MeterEvaluationInput } from '../../src/domain/meterReplayEngine';
-import { PRIMARY_SAMPLE_INPUT } from '../../src/domain/sampleData';
+import { useEffect, useRef, useState } from 'react';
 import {
-  bootstrapApp,
-  createOrOpenSampleReview,
-  openIssueReview,
-  openJiraSearch,
-  postIssueComment,
-  recheckIssueReview,
-  saveIssueReview,
-  updateSampleReview,
-} from './api/forgeClient';
-import { ReviewWorkbench } from './components/ReviewWorkbench';
-import { computeReleaseGate, RELEASE_GATE_JQL } from '../../src/domain/releaseGate';
-import {
+  ArrowUpRight,
+  ChartNoAxesColumn,
+  CheckCircle2,
+  ChevronRight,
+  CircleSlash,
+  Clock3,
+  Factory,
+  FileSearch,
+  FlaskConical,
+  Globe2,
+  Layers,
+  LoaderCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Search,
+  TriangleAlert,
+  Unplug,
+  X,
+} from 'lucide-react';
+import type {
   BootstrapResponse,
   DependencyContextReport,
+  IssueLookupResponse,
   JiraIssueSnapshot,
+  RecentReview,
   StoredReviewRecord,
   WorkOrderExtraction,
 } from './types';
+import {
+  bindIssue,
+  bootstrapApp,
+  loadPreset,
+  openIssueReview,
+  openJira,
+  postComment,
+  recheckIssue,
+  sampleSnapshot,
+  updateSample,
+} from './api/forgeClient';
+import { PRIMARY_SAMPLE_INPUT, SAMPLE_PRESETS } from '../../src/domain/sampleData';
+import { computeReleaseGate, RELEASE_GATE_JQL } from '../../src/domain/releaseGate';
+import { energyBasis } from '../../src/domain/meterReplayEngine';
+import { ReviewWorkbench } from './components/ReviewWorkbench';
+import { WorkOrder } from './components/WorkOrder';
 
-export const App: React.FC = () => {
-  const [boot, setBoot] = useState<BootstrapResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [activeRecord, setActiveRecord] = useState<StoredReviewRecord | null>(null);
-  const [activeDependencyContext, setActiveDependencyContext] =
-    useState<DependencyContextReport | null>(null);
-  const [pendingIssue, setPendingIssue] = useState<JiraIssueSnapshot | null>(null);
-  const [issueSearchInput, setIssueSearchInput] = useState('');
-  const [lookupError, setLookupError] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<{
-    tone: 'pass' | 'fail' | 'warn';
-    text: string;
-  } | null>(null);
-
-  // New issue-bound review creation form state (used when an issue has no saved review yet).
-  // Starts blank so missing fields on a real work order are never silently backfilled with sample data.
-  const [newNmi, setNewNmi] = useState('');
-  const [newOldReg, setNewOldReg] = useState('');
-  const [newNewReg, setNewNewReg] = useState('');
-  const [newAuthCutover, setNewAuthCutover] = useState('');
-  const [newPropCutover, setNewPropCutover] = useState('');
-  const [newCsv, setNewCsv] = useState('');
-  const [newFormError, setNewFormError] = useState<string | null>(null);
-  const [workOrderContext, setWorkOrderContext] = useState<WorkOrderExtraction | null>(null);
-  const openIssueReqSeq = useRef(0);
-
-  // Prefill the binding form strictly from the Jira work order (summary, description, CSV attachment).
-  // Missing fields are cleared rather than guessed or inherited from sample data / prior tickets.
-  useEffect(() => {
-    if (!pendingIssue) return;
-    const c = workOrderContext;
-    setNewNmi(c?.nmiOrMeterId?.value ?? '');
-    setNewOldReg(c?.oldRegisterId?.value ?? '');
-    setNewNewReg(c?.newRegisterId?.value ?? '');
-    setNewAuthCutover(c?.authorizedCutoverIso?.value ?? '');
-    setNewPropCutover(c?.proposedCutoverIso?.value ?? '');
-    setNewCsv(c?.intervalsCsv ? c.intervalsCsv.csvText.trim() : '');
-    setNewFormError(null);
-  }, [pendingIssue, workOrderContext]);
-
-  const loadBootstrap = async () => {
-    setLoading(true);
-    try {
-      const res = await bootstrapApp();
-      setBoot(res);
-      if (res.mode === 'ISSUE_PANEL' && res.issueLookup) {
-        setActiveDependencyContext(res.dependencyContext);
-        setWorkOrderContext(res.workOrderContext ?? null);
-        if (res.issueLookup.ok && res.issueLookup.exists) {
-          setActiveRecord(res.issueLookup.record);
-          setPendingIssue(null);
-        } else if (res.issueLookup.ok && !res.issueLookup.exists) {
-          setActiveRecord(null);
-          setPendingIssue(res.issueLookup.issue);
-        } else if (!res.issueLookup.ok) {
-          setLookupError(res.issueLookup.error);
-        }
-      } else {
-        setActiveRecord(res.sampleReview || res.recentIssueReviews[0] || null);
-      }
-    } catch (err) {
-      setLookupError(err instanceof Error ? err.message : 'Unable to initialize MeterTrace.');
-    } finally {
-      setLoading(false);
-    }
+const icons: Record<string, typeof Clock3> = {
+  'cutover-offset-6': Clock3,
+  'aemo-offset-1000': Globe2,
+  'field-ticket': FileSearch,
+  missing: Unplug,
+  industrial: Factory,
+  'overlapping-window': Layers,
+};
+type View = {
+  record: StoredReviewRecord | null;
+  pending: JiraIssueSnapshot | null;
+  source: WorkOrderExtraction | null;
+  deps: DependencyContextReport | null;
+};
+type Message = { error?: boolean; text: string };
+function fromLookup(
+  lookup: IssueLookupResponse,
+  source: WorkOrderExtraction | null,
+  deps: DependencyContextReport | null,
+): View {
+  if (!lookup.ok) throw new Error(lookup.error);
+  return {
+    record: lookup.exists ? lookup.record : null,
+    pending: lookup.exists ? null : lookup.issue,
+    source,
+    deps,
   };
-
-  useEffect(() => {
-    void loadBootstrap();
-  }, []);
-
-  const handleCreateSample = async (options?: { reset?: boolean; presetId?: string }) => {
-    setBusy(true);
-    setActionNotice(null);
-    setLookupError(null);
-    try {
-      const res = await createOrOpenSampleReview(options);
-      setActiveRecord(res.record);
-      setPendingIssue(null);
-      setActiveDependencyContext(null);
-      setBoot((prev) => (prev ? { ...prev, sampleReview: res.record } : prev));
-      if (options?.reset) {
-        setActionNotice({
-          tone: 'warn',
-          text: 'Sample review reset to baseline 10:30Z offset scenario (6 misassigned readings / 3.000 kWh).',
-        });
-      }
-    } finally {
-      setBusy(false);
-    }
+}
+const reviewView = (record: StoredReviewRecord, deps: DependencyContextReport | null = null): View => ({
+  record,
+  pending: null,
+  source: null,
+  deps,
+});
+function recent(r: StoredReviewRecord): RecentReview {
+  return {
+    reviewId: r.reviewId,
+    jiraIssueId: r.jiraIssueId,
+    jiraIssueKey: r.jiraIssueKey,
+    jiraIssueSummary: r.jiraIssueSummary,
+    updatedAtIso: r.updatedAtIso,
+    sourceState: r.sourceState,
+    status: r.latestEvaluation.status,
+    misassignedWh:
+      energyBasis(r.latestEvaluation) === 'UNKNOWN' ? null : r.latestEvaluation.misassignedWh,
   };
-
-  const handleRecheckRecord = async (nextInput: MeterEvaluationInput) => {
-    if (!activeRecord) return;
-    setBusy(true);
-    setActionNotice(null);
-    try {
-      if (activeRecord.kind === 'SAMPLE_SANDBOX') {
-        const res = await updateSampleReview(nextInput);
-        if (res.ok) {
-          setActiveRecord(res.record);
-          setBoot((prev) => (prev ? { ...prev, sampleReview: res.record } : prev));
-        } else {
-          setActionNotice({ tone: 'fail', text: res.error });
-        }
-      } else if (activeRecord.jiraIssueId || activeRecord.jiraIssueKey) {
-        const res = await saveIssueReview({
-          issueIdOrKey: activeRecord.jiraIssueId || activeRecord.jiraIssueKey!,
-          input: nextInput,
-        });
-        if (res.ok) {
-          setActiveRecord(res.record);
-          setActiveDependencyContext(res.dependencyContext);
-          setBoot((prev) => {
-            if (!prev) return prev;
-            const filtered = prev.recentIssueReviews.filter(
-              (r) => r.jiraIssueId !== res.record.jiraIssueId,
-            );
-            return { ...prev, recentIssueReviews: [res.record, ...filtered] };
-          });
-        } else {
-          setActionNotice({ tone: 'fail', text: res.error });
-        }
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleOpenIssue = async (issueKey: string) => {
-    if (!issueKey.trim()) return;
-    const reqId = ++openIssueReqSeq.current;
-    setBusy(true);
-    setLookupError(null);
-    setActionNotice(null);
-    try {
-      const res = await openIssueReview(issueKey.trim());
-      if (reqId !== openIssueReqSeq.current) return;
-      setActiveDependencyContext(res.dependencyContext);
-      setWorkOrderContext(res.workOrderContext ?? null);
-      if (res.issueLookup && res.issueLookup.ok && res.issueLookup.exists) {
-        setActiveRecord(res.issueLookup.record);
-        setPendingIssue(null);
-      } else if (res.issueLookup && res.issueLookup.ok && !res.issueLookup.exists) {
-        setActiveRecord(null);
-        setPendingIssue(res.issueLookup.issue);
-      } else if (res.issueLookup && !res.issueLookup.ok) {
-        setLookupError(res.issueLookup.error);
-      }
-    } finally {
-      if (reqId === openIssueReqSeq.current) {
-        setBusy(false);
-      }
-    }
-  };
-
-  const handleCreateIssueBoundReview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingIssue) return;
-    let intervals: MeterEvaluationInput['intervals'] = [];
-    if (newCsv.trim()) {
-      const parsed = parseIntervalCsv(newCsv);
-      if (!parsed.ok) {
-        setNewFormError(parsed.errors.join(' '));
-        return;
-      }
-      intervals = parsed.intervals;
-    }
-    setNewFormError(null);
-    setBusy(true);
-    try {
-      const res = await saveIssueReview({
-        issueIdOrKey: pendingIssue.id,
-        input: {
-          nmiOrMeterId: newNmi.trim() || pendingIssue.key,
-          oldRegisterId: newOldReg.trim(),
-          newRegisterId: newNewReg.trim(),
-          authorizedCutoverIso: newAuthCutover.trim() || null,
-          proposedCutoverIso: newPropCutover.trim() || null,
-          intervals,
-        },
-      });
-      if (res.ok) {
-        setActiveRecord(res.record);
-        setPendingIssue(null);
-        setActiveDependencyContext(res.dependencyContext);
-        setBoot((prev) => {
-          if (!prev) return prev;
-          const filtered = prev.recentIssueReviews.filter(
-            (r) => r.jiraIssueId !== res.record.jiraIssueId,
-          );
-          return { ...prev, recentIssueReviews: [res.record, ...filtered] };
-        });
-      } else {
-        setNewFormError(res.error);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRecheckAgainstJira = async () => {
-    if (!activeRecord?.jiraIssueId) return;
-    setBusy(true);
-    setActionNotice(null);
-    try {
-      const res = await recheckIssueReview(activeRecord.jiraIssueId);
-      if (res.ok && res.record) {
-        setActiveRecord(res.record);
-        if (res.dependencyContext) setActiveDependencyContext(res.dependencyContext);
-        const ev = res.record.latestEvaluation;
-        const failParts = [
-          ev.misassignedIntervalCount > 0 ? `${ev.misassignedIntervalCount} misassigned` : '',
-          ev.overlapCount > 0 ? `${ev.overlapCount} overlap` : '',
-          ev.gapCount > 0 ? `${ev.gapCount} gap` : '',
-          ev.duplicateCount > 0 ? `${ev.duplicateCount} duplicate` : '',
-        ].filter(Boolean);
-        const gateSummary =
-          ev.status === 'PASSED'
-            ? 'Gate: CLEAR.'
-            : ev.status === 'FAILED'
-              ? `Gate: BLOCKED (${failParts.join(', ') || 'replay failed'}).`
-              : 'Gate: BLOCKED (insufficient evidence).';
-        const base =
-          res.reverifyNote || `Re-verified against live Jira issue ${res.record.jiraIssueKey}.`;
-        const extra = [
-          res.missingFromWorkOrder && res.missingFromWorkOrder.length > 0
-            ? `No longer found in the ticket (kept saved value): ${res.missingFromWorkOrder.join(', ')}.`
-            : '',
-          res.csvErrors && res.csvErrors.length > 0
-            ? `Attachment could not be parsed: ${res.csvErrors[0]}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        setActionNotice({
-          tone: ev.status === 'PASSED' ? 'pass' : 'fail',
-          text: `${base} ${gateSummary}${extra ? ` ${extra}` : ''}`,
-        });
-      } else if (res.error) {
-        setActionNotice({ tone: 'fail', text: res.error });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePostComment = async () => {
-    if (!activeRecord?.jiraIssueId && !activeRecord?.jiraIssueKey) return;
-    setBusy(true);
-    setActionNotice(null);
-    try {
-      const res = await postIssueComment(activeRecord.jiraIssueId || activeRecord.jiraIssueKey!);
-      if (res.ok) {
-        setActiveRecord(res.record);
-        setActionNotice({
-          tone: 'pass',
-          text: `Posted MeterTrace verification evidence note (Comment #${res.commentId}) to ${res.record.jiraIssueKey}.`,
-        });
-      } else {
-        setActionNotice({ tone: 'fail', text: res.error });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const isIssuePanel = boot?.mode === 'ISSUE_PANEL';
-
-  const gateCounts = (boot?.recentIssueReviews || []).reduce(
-    (acc, rec) => {
-      const gate = computeReleaseGate({
-        status: rec.latestEvaluation.status,
-        sourceState: rec.sourceState,
-      });
-      acc[gate] += 1;
-      return acc;
-    },
-    { BLOCKED: 0, STALE: 0, CLEAR: 0 } as Record<'BLOCKED' | 'STALE' | 'CLEAR', number>,
-  );
-
-  const contextRows: Array<{ label: string; field: WorkOrderExtraction['nmiOrMeterId'] }> =
-    workOrderContext
-      ? [
-          { label: 'Meter / NMI', field: workOrderContext.nmiOrMeterId },
-          { label: 'Outgoing register', field: workOrderContext.oldRegisterId },
-          { label: 'Incoming register', field: workOrderContext.newRegisterId },
-          { label: 'Authorized cutover', field: workOrderContext.authorizedCutoverIso },
-          { label: 'Proposed effective time', field: workOrderContext.proposedCutoverIso },
-        ]
-      : [];
-
+}
+function Logo() {
   return (
-    <div className="app-shell">
-      <header className="top-bar">
-        <div className="brand-group">
-          <div className="brand-mark" aria-hidden="true">
-            <Activity size={18} strokeWidth={2} />
-          </div>
-          <div>
-            <h1 className="brand-title">MeterTrace</h1>
-            <p className="brand-subtitle">
-              Electricity metering cutover &amp; settlement interval verification
-            </p>
-          </div>
-        </div>
+    <div className="brand">
+      <svg viewBox="0 0 34 34" width="31" height="31" aria-hidden="true">
+        <rect width="34" height="34" rx="8" fill="#154ab5" />
+        <path
+          d="M6 21 H12 L16 9 L20 25 L24 14 H28"
+          stroke="#fff"
+          strokeWidth="2.6"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          fill="none"
+        />
+        <circle cx="28" cy="14" r="2.1" fill="#6af0d3" />
+      </svg>
+      MeterTrace
+    </div>
+  );
+}
 
-        <div className="top-badges">
-          {boot?.runtimeOrigin === 'LOCAL_PREVIEW_SIMULATOR' && (
-            <span className="pill pill-warn">Local preview simulator (outside Jira)</span>
+export default function App() {
+  const [boot, setBoot] = useState<BootstrapResponse | null>(null);
+  const [view, setView] = useState<View | null>(null);
+  const [fatal, setFatal] = useState('');
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState<Message | null>(null);
+  const [search, setSearch] = useState('');
+  const [fold, setFold] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const lock = useRef(false);
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    setFatal('');
+    setMessage(null);
+    setBoot(null);
+    setView(null);
+    bootstrapApp()
+      .then((data) => {
+        if (!live) return;
+        const state = data.issueLookup
+          ? fromLookup(data.issueLookup, data.workOrderContext, data.dependencyContext)
+          : reviewView(data.sampleReview || sampleSnapshot(PRIMARY_SAMPLE_INPUT));
+        setBoot(data);
+        setView(state);
+      })
+      .catch((err) => {
+        if (live) setFatal(err instanceof Error ? err.message : 'Jira could not be reached.');
+      });
+    return () => {
+      live = false;
+    };
+  }, [attempt]);
+
+  // A Forge panel can be taller than Jira's viewport. Reveal the decision or
+  // error after the new layout commits, including when the old button is gone.
+  useEffect(() => {
+    if (busy || !view) return;
+    if ((boot?.mode === 'ISSUE_PANEL' && message) || window.innerWidth < 820) {
+      top.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [view, message, busy, boot?.mode]);
+
+  if (!boot || !view)
+    return (
+      <div className="initial">
+        <Logo />
+        {fatal ? (
+          <div role="alert">
+            <h1>Unable to open verification</h1>
+            <p>{fatal}</p>
+            <p>Check access to Jira and the app. No sample was substituted.</p>
+            <button className="primary" onClick={() => setAttempt((n) => n + 1)}>
+              <RefreshCw />
+              Retry connection
+            </button>
+          </div>
+        ) : (
+          <p className="row" role="status">
+            <LoaderCircle className="spin" />
+            Opening MeterTrace…
+          </p>
+        )}
+      </div>
+    );
+  const r = view.record;
+  const sample = r?.kind === 'SAMPLE_SANDBOX';
+  const offline = boot.runtimeOrigin === 'OFFLINE_SAMPLE';
+  const panel = boot.mode === 'ISSUE_PANEL';
+  const selected = sample ? SAMPLE_PRESETS.find((p) => p.input.reviewId === r.reviewId)?.presetId : '';
+  function show(next: View) {
+    setView(next);
+    const record = next.record;
+    if (record?.jiraIssueId)
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              recentIssueReviews: [
+                recent(record),
+                ...prev.recentIssueReviews.filter((x) => x.jiraIssueId !== record.jiraIssueId),
+              ].slice(0, 20),
+            }
+          : prev,
+      );
+  }
+  async function run(label: string, fn: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(label);
+    setMessage(null);
+    try {
+      await fn();
+    } catch (err) {
+      setMessage({
+        error: true,
+        text: err instanceof Error ? err.message : 'Could not finish the action. Reload and retry.',
+      });
+    } finally {
+      setBusy('');
+      lock.current = false;
+    }
+  }
+  function lookup(key: string) {
+    void run('Reading Jira', async () => {
+      const result = await openIssueReview(key.trim());
+      show(fromLookup(result.issueLookup, result.workOrderContext, result.dependencyContext));
+      setSearch('');
+    });
+  }
+  function choose(id: string) {
+    void run('Opening sample', async () => show(reviewView(await loadPreset(id))));
+  }
+  const openTicket = (key: string) => void run('Opening Jira', () => openJira('/browse/' + key));
+  const current = view.pending?.key || r?.jiraIssueKey;
+  return (
+    <div className={'frame' + (panel ? ' issue-panel' : '') + (fold ? ' folded' : '')}>
+      <header className="masthead">
+        <div className="row">
+          {!panel && (
+            <button
+              className="icon-button nav-toggle"
+              aria-label="Toggle navigation"
+              aria-expanded={!fold}
+              onClick={() => setFold(!fold)}
+            >
+              {fold ? <PanelLeftOpen /> : <PanelLeftClose />}
+            </button>
           )}
-          <span className="pill">Half-open [start, end) · Integer Wh</span>
+          <Logo />
+          <span className="product-caption">Meter change verification</span>
+        </div>
+        <div className="row environment">
+          {sample ? (
+            <span className="mode">
+              <FlaskConical />
+              {offline ? 'Offline sample' : 'Sample sandbox'} <span>· No Jira changes</span>
+            </span>
+          ) : (
+            <span className="mode jira">
+              <CheckCircle2 />
+              Jira work order
+            </span>
+          )}
+          {current && (
+            <button
+              className="icon-button"
+              title="Reload work order"
+              aria-label="Reload work order"
+              disabled={!!busy}
+              onClick={() => lookup(current)}
+            >
+              <RefreshCw />
+            </button>
+          )}
         </div>
       </header>
-
-      <div className={`workspace-body ${isIssuePanel ? 'issue-panel-mode' : ''}`}>
-        {!isIssuePanel && boot && (
-          <aside className="sidebar" aria-label="MeterTrace Navigation">
-            <div>
-              <h2 className="sidebar-section-title">Installation sandbox</h2>
-              <div className="sidebar-list">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => void handleCreateSample()}
-                  disabled={busy}
+      <div className="layout">
+        {!panel && !fold && (
+          <aside className="rail" aria-label="Navigation">
+            {!offline && (
+              <section className="lookup">
+                <h2>Jira work order</h2>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    lookup(search);
+                  }}
+                  className="search-form"
                 >
-                  <PlayCircle size={15} strokeWidth={1.75} aria-hidden="true" />
-                  {boot.sampleReview ? 'Open sample review' : 'Create sample review'}
-                </button>
-              </div>
-              {boot.presets.length > 1 && (
-                <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span className="field-hint">Load preset scenario</span>
-                  {boot.presets.map((preset) => (
+                  <Search />
+                  <input
+                    type="text"
+                    aria-label="Jira issue key"
+                    placeholder="Issue key or ID"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    maxLength={60}
+                  />
+                  <button
+                    className="icon-button"
+                    aria-label="Open Jira issue"
+                    type="submit"
+                    disabled={!!busy || !search.trim()}
+                  >
+                    <ChevronRight />
+                  </button>
+                </form>
+                {boot.recentIssueReviews.length > 0 && (
+                  <div className="recent">
+                    {boot.recentIssueReviews.slice(0, 5).map((x) => {
+                      const gate = computeReleaseGate({ status: x.status, sourceState: x.sourceState });
+                      return (
+                        <button
+                          key={x.reviewId}
+                          className="nav-item"
+                          title={x.jiraIssueSummary || ''}
+                          aria-current={current === x.jiraIssueKey ? 'page' : undefined}
+                          disabled={!!busy}
+                          onClick={() => lookup(x.jiraIssueKey || x.jiraIssueId || '')}
+                        >
+                          <span>{x.jiraIssueKey}</span>
+                          <small className={gate.toLowerCase()}>{gate.toLowerCase()}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+            <section className="samples">
+              <h2>Sample cases</h2>
+              <div className="cases" role="group" aria-label="Sample cases">
+                {boot.presets.map((p) => {
+                  const Icon = icons[p.presetId] || ChartNoAxesColumn;
+                  return (
                     <button
-                      key={preset.presetId}
-                      type="button"
-                      className={`sidebar-item ${
-                        activeRecord?.kind === 'SAMPLE_SANDBOX' &&
-                        activeRecord.input.reviewId ===
-                          (preset.presetId === 'cutover-offset-6'
-                            ? 'SAMPLE-NM-402'
-                            : preset.presetId === 'aemo-offset-1000'
-                              ? 'SAMPLE-NEM-1000'
-                              : 'SAMPLE-OVLP-03')
-                          ? 'active'
-                          : ''
-                      }`}
-                      onClick={() => void handleCreateSample({ reset: true, presetId: preset.presetId })}
-                      disabled={busy}
+                      key={p.presetId}
+                      className="nav-item"
+                      aria-current={selected === p.presetId ? 'page' : undefined}
+                      title={p.description + ' Select to start a new sample.'}
+                      disabled={!!busy}
+                      onClick={() => choose(p.presetId)}
                     >
-                      <span className="sidebar-item-top">{preset.label}</span>
+                      <Icon />
+                      {p.label}
                     </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <h2 className="sidebar-section-title">Open Jira work order</h2>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleOpenIssue(issueSearchInput);
-                }}
-                style={{ display: 'flex', gap: 6 }}
-              >
-                <input
-                  type="text"
-                  className="input mono-data"
-                  placeholder="e.g. GRID-42"
-                  value={issueSearchInput}
-                  onChange={(e) => setIssueSearchInput(e.target.value)}
-                  aria-label="Jira issue key"
-                />
-                <button type="submit" className="btn" disabled={busy}>
-                  <FolderSearch size={14} strokeWidth={1.75} aria-hidden="true" />
-                  Open
-                </button>
-              </form>
-              {lookupError && (
-                <p className="field-hint" style={{ color: 'var(--status-fail-fg)', marginTop: 6 }}>
-                  {lookupError}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <h2 className="sidebar-section-title">Settlement release gate</h2>
-              <div className="gate-summary">
+                  );
+                })}
+              </div>
+              <p className="subinfo rail-note">Selecting a case starts a new sample history.</p>
+            </section>
+            {!offline ? (
+              <section className="queues">
+                <h2>Jira queues</h2>
                 {(['BLOCKED', 'STALE', 'CLEAR'] as const).map((gate) => (
                   <button
                     key={gate}
-                    type="button"
-                    className={`gate-summary-row gate-${gate.toLowerCase()}`}
-                    onClick={() => void openJiraSearch(RELEASE_GATE_JQL[gate])}
-                    title={`Open Jira search: ${RELEASE_GATE_JQL[gate]}`}
+                    disabled={!!busy}
+                    className="nav-item"
+                    onClick={() =>
+                      void run('Opening search', () =>
+                        openJira('/issues/?jql=' + encodeURIComponent(RELEASE_GATE_JQL[gate])),
+                      )
+                    }
                   >
-                    <span className="gate-summary-label">{gate}</span>
-                    <span className="mono-data">{gateCounts[gate]}</span>
+                    {gate === 'BLOCKED' ? (
+                      <CircleSlash />
+                    ) : gate === 'STALE' ? (
+                      <Clock3 />
+                    ) : (
+                      <CheckCircle2 />
+                    )}
+                    <span>{gate[0] + gate.slice(1).toLowerCase()}</span>
+                    <ArrowUpRight />
                   </button>
                 ))}
-              </div>
-              <p className="field-hint" style={{ marginTop: 6 }}>
-                Indexed for JQL: <span className="mono-data">meterTraceGate = BLOCKED</span>
-              </p>
-            </div>
-
-            <div>
-              <h2 className="sidebar-section-title">
-                Jira issue reviews ({boot.recentIssueReviews.length})
-              </h2>
-              {boot.recentIssueReviews.length === 0 ? (
-                <p className="field-hint">
-                  No Jira-bound reviews saved yet. Open an issue key above or use the MeterTrace panel on any Jira issue.
-                </p>
-              ) : (
-                <div className="sidebar-list">
-                  {boot.recentIssueReviews.map((rec) => (
-                    <button
-                      key={rec.reviewId}
-                      type="button"
-                      className={`sidebar-item ${activeRecord?.reviewId === rec.reviewId ? 'active' : ''}`}
-                      onClick={() => {
-                        setActiveRecord(rec);
-                        setPendingIssue(null);
-                      }}
-                    >
-                      <div className="sidebar-item-top">
-                        <span className="mono-data">{rec.jiraIssueKey}</span>
-                        <span className="mono-data">
-                          {formatKwhFromWh(rec.latestEvaluation.misassignedWh)}
-                        </span>
-                      </div>
-                      <span className="sidebar-item-meta">
-                        {rec.latestEvaluation.status}
-                        {rec.sourceState === 'STALE_SOURCE_UPDATED' ? ' · STALE' : ''}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+              </section>
+            ) : (
+              <section className="offline-note">
+                <h2>About this replay</h2>
+                <p>Try a different time and inspect the readings. Changes stay in this tab.</p>
+                <p>Install in Jira for live tickets, workflow rules and Rovo.</p>
+              </section>
+            )}
           </aside>
         )}
-
-        <main className="main-pane">
-          {loading ? (
-            <div className="panel" aria-busy="true" aria-label="Loading MeterTrace">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="skeleton-block" style={{ width: '42%' }} />
-                <div className="skeleton-block" style={{ width: '78%' }} />
-                <div className="skeleton-block" style={{ width: '100%', height: 140 }} />
-              </div>
+        <main ref={top} aria-busy={!!busy} className="main">
+          {busy && (
+            <div className="progress row" role="status">
+              <LoaderCircle className="spin" />
+              {busy}…
             </div>
-          ) : pendingIssue ? (
-            <section className="panel" aria-label="Create Jira Issue Review">
-              <div className="panel-header">
-                <div>
-                  <h2 className="panel-title">
-                    Attach MeterTrace verification to <span className="mono-data">{pendingIssue.key}</span>
-                  </h2>
-                  <p className="field-hint" style={{ margin: '4px 0 0 0' }}>
-                    {pendingIssue.summary} · Status: {pendingIssue.statusName}
-                  </p>
-                </div>
-                <span className="pill pill-jira">Linked target: {pendingIssue.key}</span>
-              </div>
-
-              {workOrderContext && (
-                <div className="context-read" aria-label="Context read from Jira work order">
-                  <div className="context-read-head">
-                    <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
-                    <span>
-                      Read from <span className="mono-data">{pendingIssue.key}</span> — review before running
-                    </span>
-                  </div>
-                  <table className="context-table">
-                    <tbody>
-                      {contextRows.map(({ label, field }) => (
-                        <tr key={label}>
-                          <th scope="row">{label}</th>
-                          <td className="mono-data">{field ? field.value : '—'}</td>
-                          <td>
-                            {field ? (
-                              <span className="source-tag">{field.source}</span>
-                            ) : (
-                              <span className="source-tag source-missing">not in ticket</span>
-                            )}
-                          </td>
-                          <td className="context-evidence">{field ? `“${field.evidence}”` : 'Enter manually below.'}</td>
-                        </tr>
-                      ))}
-                      <tr>
-                        <th scope="row">Interval readings</th>
-                        <td className="mono-data">
-                          {workOrderContext.intervalsCsv ? workOrderContext.intervalsCsv.filename : '—'}
-                        </td>
-                        <td>
-                          {workOrderContext.intervalsCsv ? (
-                            <span className="source-tag">attachment</span>
-                          ) : (
-                            <span className="source-tag source-missing">no CSV attached</span>
-                          )}
-                        </td>
-                        <td className="context-evidence">
-                          {workOrderContext.attachmentNote ||
-                            'No interval CSV attached to this issue. Paste interval readings below, or run now to record INSUFFICIENT_EVIDENCE and keep the release gate BLOCKED.'}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                  {workOrderContext.missingFields.length > 0 && (
-                    <p className="field-hint context-missing">
-                      <ShieldAlert size={13} strokeWidth={1.75} aria-hidden="true" />
-                      Not found in the ticket: {workOrderContext.missingFields.join(', ')}.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <form onSubmit={handleCreateIssueBoundReview} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="form-grid">
-                  <div className="field">
-                    <label className="field-label" htmlFor="new-nmi">Meter / NMI identifier</label>
-                    <input
-                      id="new-nmi"
-                      className="input mono-data"
-                      value={newNmi}
-                      onChange={(e) => setNewNmi(e.target.value)}
-                      placeholder="e.g. NMI-6203394810 / MTR-9120"
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="new-old-reg">Outgoing register ID</label>
-                    <input
-                      id="new-old-reg"
-                      className="input mono-data"
-                      value={newOldReg}
-                      onChange={(e) => setNewOldReg(e.target.value)}
-                      placeholder="e.g. REG-K4"
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="new-new-reg">Incoming register ID</label>
-                    <input
-                      id="new-new-reg"
-                      className="input mono-data"
-                      value={newNewReg}
-                      onChange={(e) => setNewNewReg(e.target.value)}
-                      placeholder="e.g. REG-K7"
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="new-auth">Work-order cutover (ISO-8601 + offset)</label>
-                    <input
-                      id="new-auth"
-                      className="input mono-data"
-                      value={newAuthCutover}
-                      onChange={(e) => setNewAuthCutover(e.target.value)}
-                      placeholder="2026-12-11T14:00:00+10:00"
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label" htmlFor="new-prop">Proposed register effective time</label>
-                    <input
-                      id="new-prop"
-                      className="input mono-data"
-                      value={newPropCutover}
-                      onChange={(e) => setNewPropCutover(e.target.value)}
-                      placeholder="2026-12-11T14:20:00+10:00"
-                    />
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label className="field-label" htmlFor="new-csv">
-                    Interval readings CSV (interval_start,wh,duration_minutes)
-                  </label>
-                  <textarea
-                    id="new-csv"
-                    className="textarea mono-data"
-                    rows={7}
-                    value={newCsv}
-                    onChange={(e) => setNewCsv(e.target.value)}
-                    placeholder="interval_start,wh,duration_minutes&#10;2026-12-11T13:30:00+10:00,500,5"
-                  />
-                </div>
-
-                {newFormError && (
-                  <p className="field-hint" style={{ color: 'var(--status-fail-fg)' }}>{newFormError}</p>
-                )}
-
-                <div className="actions-group">
-                  <button type="submit" className="btn btn-primary" disabled={busy}>
-                    <FilePlus2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                    Run &amp; bind review to {pendingIssue.key}
-                  </button>
-                  {!newCsv.trim() && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={busy}
-                      onClick={() => {
-                        setNewCsv(formatIntervalsAsCsv(PRIMARY_SAMPLE_INPUT.intervals));
-                        setNewFormError(null);
-                      }}
-                    >
-                      Load sample CSV (manual test)
-                    </button>
-                  )}
-                </div>
-              </form>
-            </section>
-          ) : activeRecord ? (
-            <ReviewWorkbench
-              record={activeRecord}
-              dependencyContext={activeDependencyContext}
-              busy={busy}
-              actionNotice={actionNotice}
-              onRecheck={handleRecheckRecord}
-              onResetSample={
-                activeRecord.kind === 'SAMPLE_SANDBOX'
-                  ? () => handleCreateSample({ reset: true })
-                  : undefined
+          )}
+          {message && (
+            <div
+              className={'notice row banner' + (message.error ? ' caution' : '')}
+              role={message.error ? 'alert' : 'status'}
+            >
+              {message.error ? <TriangleAlert /> : <CheckCircle2 />}
+              <span>{message.text}</span>
+              <button
+                className="icon-button"
+                aria-label="Dismiss message"
+                onClick={() => setMessage(null)}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+          {view.pending && (
+            <WorkOrder
+              issue={view.pending}
+              context={view.source}
+              busy={!!busy}
+              onReload={() => lookup(view.pending!.key)}
+              onOpen={() => openTicket(view.pending!.key)}
+              onVerify={(fp) =>
+                void run('Verifying Jira evidence', async () => {
+                  const saved = await bindIssue(view.pending!.id, fp);
+                  show(reviewView(saved.record, saved.dependencyContext));
+                  setMessage({ text: 'Revision 1 saved from Jira evidence.' });
+                })
               }
-              onRecheckAgainstJira={
-                activeRecord.kind === 'JIRA_ISSUE' ? handleRecheckAgainstJira : undefined
-              }
-              onPostJiraComment={
-                activeRecord.kind === 'JIRA_ISSUE' ? handlePostComment : undefined
-              }
-              compact={isIssuePanel}
             />
-          ) : (
-            <section className="empty-state" aria-label="MeterTrace Onboarding">
-              <h2 className="empty-title">
-                The total kWh matches. Did the meter change shift readings across the wrong settlement boundary?
-              </h2>
-              <p className="empty-copy">
-                Create an installation sample review in one click to inspect a real 0.000 kWh total reconciliation
-                that hides 3.000 kWh (6 intervals) assigned to the wrong register, or open any Jira work order
-                by key to attach interval readings and audit evidence directly in Jira.
-              </p>
-              <div className="actions-group">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => void handleCreateSample()}
-                  disabled={busy}
-                >
-                  <PlayCircle size={15} strokeWidth={1.75} aria-hidden="true" />
-                  Create sample review
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleOpenIssue('GRID-42')}
-                  disabled={busy}
-                >
-                  <FolderSearch size={15} strokeWidth={1.75} aria-hidden="true" />
-                  Attach or inspect Jira issue
-                </button>
-              </div>
-              {lookupError && (
-                <p className="field-hint" style={{ color: 'var(--status-fail-fg)', marginTop: 12 }}>
-                  {lookupError}
-                </p>
-              )}
-            </section>
+          )}
+          {r && (
+            <ReviewWorkbench
+              key={r.reviewId + r.updatedAtIso + r.sourceState}
+              record={r}
+              deps={view.deps}
+              busy={!!busy}
+              onTicket={openTicket}
+              onReset={choose}
+              onSave={(input) =>
+                void run('Saving sample', async () => {
+                  const result = await updateSample(input, r);
+                  show(reviewView(result));
+                  setMessage({
+                    text:
+                      'Sample revision ' +
+                      result.revisions[0].revisionNumber +
+                      ' saved. ' +
+                      result.latestEvaluation.changedIntervalCount +
+                      ' readings changed.',
+                  });
+                })
+              }
+              onRecheck={() =>
+                void run('Re-reading Jira evidence', async () => {
+                  const saved = await recheckIssue(r.jiraIssueId!);
+                  show(reviewView(saved.record, saved.dependencyContext));
+                  setMessage({ text: saved.reverifyNote || 'Re-verified against Jira.' });
+                })
+              }
+              onComment={() =>
+                void run('Posting evidence', async () => {
+                  const saved = await postComment(r.jiraIssueId!);
+                  show(reviewView(saved.record, view.deps));
+                  setMessage({ text: 'Evidence posted to ' + r.jiraIssueKey + '.' });
+                })
+              }
+            />
           )}
         </main>
       </div>
     </div>
   );
-};
-
-export default App;
+}

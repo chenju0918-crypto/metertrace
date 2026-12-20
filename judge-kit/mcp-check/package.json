@@ -1,0 +1,9 @@
+{
+  "name": "metertrace-read-only-check",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "check": "node verify.mjs", "test": "node --test proof.test.mjs" },
+  "dependencies": { "@modelcontextprotocol/sdk": "1.32.2" }
+}

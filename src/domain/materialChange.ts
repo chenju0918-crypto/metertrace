@@ -10,7 +10,7 @@
 
 import { sha256Hex } from './hash';
 
-const MATERIAL_FIELDS = new Set(['summary', 'description', 'attachment']);
+const MATERIAL_FIELDS = new Set(['summary', 'description', 'attachment', 'attachments']);
 
 /**
  * True when a Jira changelog touches a field the verification depends on.
@@ -35,7 +35,10 @@ export function computeMaterialFingerprint(snapshot: MaterialSnapshot): string {
     .sort();
   const canonical = [
     `summary=${snapshot.summary.trim()}`,
-    `description=${snapshot.descriptionText.replace(/\s+/g, ' ').trim()}`,
+    `description=${snapshot.descriptionText
+      .replace(/\r\n?/g, '\n')
+      .replace(/[ \t]+/g, ' ')
+      .trim()}`,
     `attachments=${attachments.join('|')}`,
   ].join('\n');
   return sha256Hex(canonical);

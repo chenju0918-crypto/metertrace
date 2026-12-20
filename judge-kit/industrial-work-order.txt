@@ -1,0 +1,6 @@
+Industrial replay. Simulated work order for NMI 4102938471.
+Outgoing register: E1-OLD. Incoming register: E1-NEW.
+Authorized field cutover: 2026-01-02T08:00:00+10:00
+Proposed mapping: 2026-01-02T08:30:00+10:00
+Expected window: 2026-01-02T00:00:00+10:00 to 2026-01-03T00:00:00+10:00 every 15 min
+Simulated NEM12 channel with UCI steel energy data. For evaluation only.

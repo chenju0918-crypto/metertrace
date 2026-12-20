@@ -17,7 +17,10 @@ export function computeReleaseGate(inputs: ReleaseGateInputs): ReleaseGate {
   if (inputs.sourceState === 'STALE_SOURCE_UPDATED' || inputs.sourceState === 'SOURCE_DELETED') {
     return 'STALE';
   }
-  return inputs.status === 'PASSED' ? 'CLEAR' : 'BLOCKED';
+  return inputs.status === 'PASSED' &&
+    (inputs.sourceState === 'FRESH' || inputs.sourceState === 'SAMPLE_SANDBOX')
+    ? 'CLEAR'
+    : 'BLOCKED';
 }
 
 export function describeReleaseGate(gate: ReleaseGate, status?: string): string {
@@ -45,8 +48,10 @@ export interface ReleaseGateProperty {
   gate: ReleaseGate;
   verdict: string;
   sourceState: string;
-  misassignedWh: number;
-  misassignedIntervals: number;
+  /** JQL must distinguish a proven zero from absent or outdated evidence. */
+  energyBasis: 'UNKNOWN' | 'PARTIAL' | 'OBSERVED_SPAN' | 'DECLARED_WINDOW' | 'STALE';
+  misassignedWh?: number;
+  misassignedIntervals?: number;
   revision: number;
   inputDigest: string;
   reviewedAt: string;

@@ -6,16 +6,15 @@ import {
   pickIntervalCsvAttachment,
   WorkOrderExtraction,
 } from '../domain/workOrderExtractor';
-import {
-  RELEASE_GATE_PROPERTY_KEY,
-  ReleaseGateProperty,
-} from '../domain/releaseGate';
+import { RELEASE_GATE_PROPERTY_KEY, ReleaseGateProperty } from '../domain/releaseGate';
 
 /**
  * Reads the Jira work order as the current user and extracts MeterTrace inputs
  * (meter, registers, cutover timestamps, interval CSV attachment) with provenance.
  */
-export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<WorkOrderExtraction | null> {
+export async function readWorkOrderContextAsUser(
+  issueIdOrKey: string,
+): Promise<WorkOrderExtraction | null> {
   try {
     const res = await api
       .asUser()
@@ -35,6 +34,9 @@ export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<
     let intervalsCsv: WorkOrderExtraction['intervalsCsv'] = null;
     let attachmentNote: string | null = null;
     let attachmentError: string | null = null;
+    if (typeof json.fields?.summary !== 'string' || !Array.isArray(json.fields?.attachment)) {
+      return null;
+    }
     const picked = pickIntervalCsvAttachment(json.fields?.attachment || []);
 
     if (picked && 'skippedReason' in picked) {
@@ -82,16 +84,17 @@ export async function readWorkOrderContextAsUser(issueIdOrKey: string): Promise<
 export async function publishReleaseGateProperty(
   issueId: string,
   property: ReleaseGateProperty,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await api
+    const response = await api
       .asApp()
       .requestJira(route`/rest/api/3/issue/${issueId}/properties/${RELEASE_GATE_PROPERTY_KEY}`, {
         method: 'PUT',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify(property),
       });
+    return response.ok;
   } catch {
-    // Gate publishing is best-effort; the verification record remains authoritative.
+    return false;
   }
 }

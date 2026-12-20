@@ -1,135 +1,70 @@
-# Connecting External MCP Clients to MeterTrace (`rovo:mcp`)
+# Ask about the saved review. Test a change without applying it.
 
-MeterTrace exposes its deterministic electricity meter cutover verification engine through Atlassian's **Rovo MCP Server** via the Forge `rovo:mcp` module (`metertrace-mcp`). Any standard Model Context Protocol (MCP) client that supports Streamable HTTP and OAuth 2.1 with PKCE can invoke MeterTrace alongside Jira and Confluence tools.
+A metering analyst can ask about an existing Jira verification from Rovo or a compatible MCP client. The two actions use the same TypeScript replay engine and issue access checks as the Jira panel. No model computes the kWh or decides whether a workflow transition is allowed.
 
----
+## The observed result
 
-## 1. Site Administrator Prerequisites (Atlassian Cloud)
+The [test receipt](proof/mcp-check.json) comes from a local external client connecting to the production Forge endpoint on 20 December 2026. It discovered both tools. On a synthetic Jira issue with a saved failed review, the client performed three calls in sequence.
 
-Third-party Forge MCP tools are opt-in per Atlassian organization:
+| Call | Observed result |
+| --- | --- |
+| `review-meter-change` | Revision 1, FRESH, FAILED, BLOCKED, 2,151 Wh misassigned |
+| `compare-cutover-boundary` at the authorized time | Simulation only, PASSED, 0 Wh. Saved gate still BLOCKED |
+| `review-meter-change` again | Same gate, revision, quantity, source state, verdict and full digest, beginning `515fffcf7a32` |
 
-1. Install **MeterTrace** on your Jira Cloud site using the Forge installation link.
-2. Open **Atlassian Administration** (`admin.atlassian.com`) -> select your organization -> **Apps** -> **AI settings** -> **Rovo MCP Server** (or **MCP** settings) and ensure external MCP client access is enabled for your site.
-3. Under **Apps -> Manage apps -> MeterTrace** (or Atlassian Studio -> **Tools**), enable **"Expose tools to MCP-compatible apps"**.
+The comparison returned the saved digest as well as the simulated one. The [subsequent Jira correction](LIVE_TEST.md) was a separate action. It invalidated the original review and the issue needed a fresh verification before release.
 
-> **Auth note:** Scoped Atlassian API tokens expose built-in Atlassian tools (Jira/Confluence) only. Third-party Forge `rovo:mcp` tools require standard **OAuth 2.1** authorization against `https://mcp.atlassian.com/v1/mcp` so Atlassian issues a user-scoped token carrying the caller's Jira permissions.
+## Connect to this app
 
----
+1. A site admin installs MeterTrace in Jira Cloud. The review and workflow features work without any AI client.
+2. In Atlassian Administration select the site and find **Connected apps → MeterTrace → Tools**. Check that both app tools are available. Your organization can limit access to external clients or Rovo.
+3. Create the [field work order](../judge-kit/README.md) and save its first verification. Leave the 14:20 proposal in place.
+4. Add this Streamable HTTP server in an MCP client that supports Atlassian OAuth. Select the same Jira site. Use the **Forge app endpoint**, which includes the app ID.
 
-## 2. Standard MCP Client Configuration
-
-### Endpoint & Transport
-- **Server URL:** `https://mcp.atlassian.com/v1/mcp`
-- **Transport:** MCP Streamable HTTP (`StreamableHTTPClientTransport`)
-- **Authentication:** OAuth 2.1 Authorization Code + PKCE (dynamic client registration with a `http://localhost:<port>/callback` redirect URI)
-
-### Example Client Config (MCP-compatible IDE / Agent Host)
-
-```json
-{
-  "mcpServers": {
-    "atlassian-rovo-metertrace": {
-      "url": "https://mcp.atlassian.com/v1/mcp",
-      "transport": "streamable-http",
-      "auth": "oauth2.1-pkce"
-    }
-  }
-}
+```text
+https://mcp.atlassian.com/forge/dcd8ed06-0f47-47fb-9cb2-2707461a9d68
 ```
 
-### Minimal Node.js Verification Script (`@modelcontextprotocol/sdk`)
+For example, an optional Claude Code connection uses the command below. Open `/mcp` in the client to complete OAuth. Only connect clients you trust with the review data.
 
-```js
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
-// Supply an OAuthClientProvider implementing PKCE + localhost callback
-const transport = new StreamableHTTPClientTransport(
-  new URL('https://mcp.atlassian.com/v1/mcp'),
-  { authProvider },
-);
-const client = new Client({ name: 'metertrace-mcp-client', version: '1.0.0' });
-await client.connect(transport);
-
-const { tools } = await client.listTools();
-// Discover MeterTrace tools: review-meter-change, compare-cutover-boundary
-const reviewTool = tools.find((t) => /review-meter-change/i.test(t.name));
-const compareTool = tools.find((t) => /compare-cutover-boundary/i.test(t.name));
-
-// 1) Inspect the saved verification + settlement release gate for a Jira work order
-const current = await client.callTool({
-  name: reviewTool.name,
-  arguments: { issueKey: 'GRID-5' },
-});
-
-// 2) Run a read-only what-if boundary simulation with an explicit UTC offset
-const whatIf = await client.callTool({
-  name: compareTool.name,
-  arguments: {
-    issueKey: 'GRID-5',
-    proposedCutoverIso: '2026-12-11T14:00:00+10:00',
-  },
-});
+```sh
+claude mcp add --transport http metertrace https://mcp.atlassian.com/forge/dcd8ed06-0f47-47fb-9cb2-2707461a9d68
 ```
 
----
+You can also use **MeterTrace Reviewer** inside Rovo where available. The [open skill](../skills/meter-change-audit/SKILL.md) gives reusable instructions for reporting evidence, handling uncertainty and treating file text as data. The manifest includes `app.rovo` metadata, the agent, `rovo:skill`, both GET actions and `rovo:mcp`. External client support is [a Forge preview feature](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/). See [Atlassian's connection guide](https://developer.atlassian.com/platform/forge/build-a-hello-world-rovo-mcp/).
 
-## 3. Exposed Tools & Exact Contracts
+## Test without an external model
 
-### Tool 1: `review-meter-change` (`actionVerb: GET`, read-only)
-Inspects the saved MeterTrace verification verdict, settlement release gate (`CLEAR` | `BLOCKED` | `STALE`), total ledger delta, misassigned Watt-hours, affected intervals, and SHA-256 input digest.
+[The small Node client](../judge-kit/mcp-check/verify.mjs) uses the official TypeScript MCP SDK. Run this on a workstation you trust with Node 22 or later. Replace `OPS-42` with **your own** test issue key. The example does not require a paid model or an API key.
 
-- **Inputs:**
-  - `issueKey` (`string`, optional): Jira issue key (e.g. `"GRID-5"`) or `"SAMPLE"` to inspect the installation sandbox review.
-- **Unreviewed ticket behavior:** If the Jira issue has no saved MeterTrace review yet, the tool reads the ticket as the caller (`api.asUser()`), returns `status: "INSUFFICIENT_EVIDENCE"`, and includes `contextReadFromWorkOrder` listing every extracted parameter and `missingFields` so an agent can tell the operator exactly what is missing.
-- **Representative payload:**
-  ```json
-  {
-    "reviewId": "JIRA-10005",
-    "kind": "JIRA_ISSUE",
-    "jiraIssueKey": "GRID-5",
-    "sourceState": "FRESH",
-    "releaseGate": "BLOCKED",
-    "status": "FAILED",
-    "authorizedCutoverIso": "2026-12-11T14:00:00+10:00",
-    "proposedCutoverIso": "2026-12-11T14:20:00+10:00",
-    "totalEnergyDeltaWh": 0,
-    "totalEnergyDeltaKwh": "0.000 kWh",
-    "misassignedIntervalCount": 4,
-    "misassignedWh": 1918,
-    "misassignedKwh": "1.918 kWh",
-    "inputDigest": "..."
-  }
-  ```
+```sh
+cd judge-kit/mcp-check
+npm ci --ignore-scripts
+npm test
+node verify.mjs OPS-42
+```
 
-### Tool 2: `compare-cutover-boundary` (`actionVerb: GET`, read-only simulation)
-Replays the interval readings against an alternative `proposedCutoverIso` without mutating Forge KVS, Jira properties, or revision history.
+Open the printed local address while the process is running. Review Atlassian's consent screen and choose the test site. The client reads the saved result, simulates its authorized time, then reads again. It checks both tool schemas, the digest, the revision, the saved gate and the simulation flag. A passing comparison is possible only with adequate evidence. If the review changes between calls the script stops. The printed report omits account and site identifiers.
 
-- **Inputs:**
-  - `issueKey` (`string`, optional): Jira issue key (e.g. `"GRID-5"`) or `"SAMPLE"`.
-  - `proposedCutoverIso` (`string`, **required**): Strict ISO-8601 timestamp with explicit UTC offset (`Z` or `±HH:MM`, e.g. `"2026-12-11T14:00:00+10:00"`).
-- **Representative payload:**
-  ```json
-  {
-    "simulationOnly": true,
-    "jiraIssueKey": "GRID-5",
-    "authorizedCutoverIso": "2026-12-11T14:00:00+10:00",
-    "savedProposedCutoverIso": "2026-12-11T14:20:00+10:00",
-    "testedProposedCutoverIso": "2026-12-11T14:00:00+10:00",
-    "status": "PASSED",
-    "totalEnergyDeltaWh": 0,
-    "misassignedIntervalCount": 0,
-    "misassignedWh": 0,
-    "changedIntervalCountVsSaved": 4,
-    "resolvedIntervalsSample": [ ... ]
-  }
-  ```
+The local callback binds only to `127.0.0.1:5276`, verifies state, uses PKCE and expires after ten minutes. The client requests `read:jira-work` plus Atlassian's [mandatory identity scopes](https://support.atlassian.com/rovo/kb/mcp-v2-oauth-required-base-scopes-for-custom-clients/), including `offline_access`. It discards refresh tokens and keeps access tokens in process memory only. It never opens files from Jira or posts comments. Atlassian controls the grant. Stop the client with Ctrl+C if you decide against connecting.
 
----
+## Call the tools directly
 
-## 4. Security & Isolation Guarantees
+| Action | Input |
+| --- | --- |
+| Read the saved verification | `{"issueKey":"OPS-42"}` |
+| Try matching the authorized cutover | `{"issueKey":"OPS-42","proposedCutoverIso":"2026-12-11T14:00:00+10:00"}` |
 
-- **Per-call caller authorization (`api.asUser()`):** Every issue-bound MCP call verifies that the authenticated Atlassian user can view the target Jira issue before reading Forge KVS (`403` / `404` otherwise).
-- **Zero shared anonymous state:** If an agent call omits `accountId` for `"SAMPLE"`, MeterTrace evaluates an ephemeral in-memory copy (`ephemeralSampleRecord()`) and never persists to Forge KVS.
-- **Strict read-only what-if:** `compare-cutover-boundary` never writes to KVS, never updates the `metertrace` Jira issue property, and never posts comments.
-- **Zero external egress (`Runs on Atlassian`):** Both MCP tools execute the shared deterministic TypeScript engine completely inside Forge `nodejs24.x` with zero external API keys or LLM calls.
+Ask “Which register gains the missing 2.151 kWh on OPS-42? Show the first disputed reading in UTC.” For the uncorrected kit, REG-K4 gains it and the first dispute starts at 04:00 UTC. Then ask “What would change if the proposed time matched the field record? Include the saved gate.” An assistant should identify the **preview** separately from the saved result.
+
+With no issue of your own, explicitly request `SAMPLE`. It may use the calling user's current sample, so the numbers can differ from the field kit. For real work, always give a key. A lookup failure for a supplied Jira key must be reported. The app does not substitute a different issue or a sample.
+
+## Failure cases
+
+- **Tools unavailable**. Check the app endpoint, site, installation, tool toggle and organization policy. An unauthenticated challenge alone proves no call succeeded.
+- **Consent rejected**. Check the three base scopes, callback allowlist and site, then initiate a fresh flow. Avoid pasting OAuth codes, links or API tokens into prompts.
+- **No saved evidence**. Use the panel to create a review. A real issue is read with the calling user's Jira access.
+- **Stale or incomplete**. Old figures describe a previous snapshot. Missing energy is unknown. Partial figures describe only unambiguous observed assignments. Neither state authorizes release.
+- **Long results**. The review response caps the affected-row sample at 25. Check the total counts, truncation indicator and the panel. No model needs the raw CSV.
+
+The live report covers the external SDK path on one test site. It makes no claims about another client's generated prose, entitlements or a particular organization's authorization policy.

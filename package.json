@@ -8,7 +8,11 @@
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build:frontend": "npm --prefix frontend run build",
-    "build": "npm run typecheck && npm run build:frontend"
+    "build": "npm run typecheck && npm run build:frontend",
+    "demo": "npm --prefix frontend run demo",
+    "test:ui": "npm --prefix frontend test",
+    "kit": "tsx scripts/generateJudgeKit.ts",
+    "industrial": "python scripts/industrial.py"
   },
   "dependencies": {
     "@forge/api": "^6.0.0",

@@ -5,3 +5,4 @@ frontend/dist/
 .forge/
 *.log
 .DS_Store
+frontend/dist-sandbox/

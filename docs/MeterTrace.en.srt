@@ -1,0 +1,184 @@
+1
+00:00:00,000 --> 00:00:01,875
+Both ledgers balance.
+
+2
+00:00:01,875 --> 00:00:04,958
+So why did Jira just block this meter
+change?
+
+3
+00:00:04,958 --> 00:00:07,958
+At a utility, a metering analyst has to
+decide
+
+4
+00:00:07,958 --> 00:00:11,542
+which register gets each reading when a
+meter is replaced.
+
+5
+00:00:11,542 --> 00:00:15,708
+MeterTrace brings that check into Jira,
+using Atlassian Forge.
+
+6
+00:00:15,708 --> 00:00:19,208
+I open it on a test work order and check
+the source lines.
+
+7
+00:00:19,208 --> 00:00:21,583
+The crew switched registers at 14:00.
+
+8
+00:00:21,583 --> 00:00:24,542
+The proposed change starts twenty minutes
+later.
+
+9
+00:00:24,542 --> 00:00:28,250
+I verify the ticket against its 18 attached
+readings.
+
+10
+00:00:28,250 --> 00:00:31,542
+Follow the green bands. They start four
+bars apart.
+
+11
+00:00:31,542 --> 00:00:35,917
+Take the first orange bar. That's 536 Wh.
+
+12
+00:00:35,917 --> 00:00:40,167
+It belongs to K7, but the proposal still
+credits K4.
+
+13
+00:00:40,167 --> 00:00:44,917
+Across those four readings, one register
+gains exactly what the other loses.
+
+14
+00:00:44,917 --> 00:00:49,500
+2,151 Wh are on the wrong register.
+
+15
+00:00:49,500 --> 00:00:51,750
+Watch what happens when I choose Done.
+
+16
+00:00:51,750 --> 00:00:55,917
+The workflow rule blocks the transition and
+cites the failed review.
+
+17
+00:00:55,917 --> 00:00:59,000
+Let's try 14:10. Two readings are still
+wrong.
+
+18
+00:00:59,000 --> 00:01:01,125
+At 14:00, all 18 match.
+
+19
+00:01:01,125 --> 00:01:04,792
+The preview passes. The saved decision
+stays blocked.
+
+20
+00:01:04,792 --> 00:01:08,792
+I tested the same question through
+Atlassian's MCP server.
+
+21
+00:01:08,792 --> 00:01:13,000
+An external client read the review, tried
+the new time, and read it again.
+
+22
+00:01:13,000 --> 00:01:16,833
+Same revision. Same fingerprint. No write
+to the ticket.
+
+23
+00:01:16,833 --> 00:01:19,375
+Now I correct the proposed time in Jira.
+
+24
+00:01:19,375 --> 00:01:22,750
+The old review goes stale, so release is
+still on hold.
+
+25
+00:01:22,750 --> 00:01:25,958
+I recheck the work order. Only one input
+changed.
+
+26
+00:01:25,958 --> 00:01:29,208
+All four disputed readings now go to K7.
+
+27
+00:01:29,208 --> 00:01:33,292
+The analyst can show both decisions and
+exactly what changed.
+
+28
+00:01:33,292 --> 00:01:35,833
+This time, Jira accepts Done.
+
+29
+00:01:35,833 --> 00:01:39,000
+Now remove precisely the four disputed
+readings.
+
+30
+00:01:39,000 --> 00:01:42,292
+The remaining 14 look fine. Would you
+release it?
+
+31
+00:01:42,292 --> 00:01:45,667
+MeterTrace finds the gap and asks for those
+twenty minutes.
+
+32
+00:01:45,667 --> 00:01:49,583
+The missing energy is unknown. Jira keeps
+the ticket open.
+
+33
+00:01:49,583 --> 00:01:52,708
+Here's a real day of electricity use from a
+steel plant,
+
+34
+00:01:52,708 --> 00:01:57,042
+in a simulated NEM12 file with a half-hour
+timing error.
+
+35
+00:01:57,042 --> 00:02:01,667
+Zoom in. Two readings move 75.21 kWh.
+
+36
+00:02:01,667 --> 00:02:06,125
+We tested six scenarios per day across a
+full year of this public data.
+
+37
+00:02:06,125 --> 00:02:11,458
+All 2,190 replays matched an independent
+calculation.
+
+38
+00:02:11,458 --> 00:02:14,875
+Open MeterTrace in Jira and choose Field
+work order.
+
+39
+00:02:14,875 --> 00:02:18,625
+See what your totals miss, before the work
+order closes.

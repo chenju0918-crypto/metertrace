@@ -1,89 +1,69 @@
-# MeterTrace Technical Architecture (`v2.2.0`)
+# From a work order to a release decision
 
-## 1. System Overview
+The app answers one question. If the proposed register boundary went live, would each **observed interval** go to the register the crew authorized?
 
-MeterTrace runs 100% inside **Atlassian Forge** (`nodejs24.x`, **Runs on Atlassian Eligible**) with zero external egress, zero third-party API keys, and zero paid LLM dependencies. A single deterministic TypeScript domain core powers the Custom UI workbench, the Jira workflow validator, Jira event triggers, and Atlassian Rovo / MCP actions.
-
-```text
-Jira Cloud UI                     Atlassian Rovo / External MCP       Jira Platform & Workflow
-  ├─ jira:globalPage                ├─ rovo:mcp (mcp.atlassian.com)     ├─ jira:workflowValidator
-  └─ jira:issuePanel                ├─ rovo:agent (MeterTrace Reviewer) ├─ jira:entityProperty (JQL)
-         │                          └─ rovo:skill (SKILL.md)            ├─ avi:jira:updated:issue
-         ▼                                     │                        └─ avi:jira:deleted:issue
-  Forge Resolver (src/index.ts)                ▼                                    │
-         │                        MCP Action Handlers (src/index.ts)                ▼
-         │                          ├─ review-meter-change                 Release Validator &
-         │                          └─ compare-cutover-boundary            Event Triggers
-         │                                     │                         (src/releaseValidator.ts)
-         └──────────────────────┬──────────────┴────────────────────────────────────┘
-                                ▼
-                    Review Store & Context Services
-                      ├─ Work-Order Context Extractor (workOrderContext.ts / workOrderExtractor.ts)
-                      ├─ Re-verify Merge & Diff Engine (reverify.ts)
-                      ├─ Material-Change Fingerprinter (materialChange.ts — SHA-256)
-                      ├─ Caller Jira AuthZ Gate (api.asUser() GET /rest/api/3/issue/{id})
-                      ├─ Forge KVS (@forge/kvs: sample:<accountId>, issue:<issueId>)
-                      └─ Deterministic Replay Engine (meterReplayEngine.ts, csvParser.ts)
+```mermaid
+flowchart TD
+  J[Jira description and one export] -->|asUser| P[Extract values and source lines]
+  P --> F[Validate file, time grid and coverage]
+  F --> R[Replay both schedules in integer Wh]
+  R -->|Editor verifies| K[(Forge KVS review and history)]
+  K --> I[Jira property for search]
+  K --> D[Read-only Rovo and MCP actions]
+  D -->|What-if only| R2[Replay a copy]
+  K --> V[Workflow validator]
+  J -->|Current material fingerprint asApp| V
+  V -->|Fresh passing replay| A[Allow configured transition]
+  V -->|Missing, stale, invalid or failed| B[Explain why it is on hold]
 ```
 
----
+## 1. The issue supplies the evidence
 
-## 2. Work-Order Context Extraction & Zero-Guessing Policy (`src/domain/workOrderExtractor.ts`, `src/services/workOrderContext.ts`)
+The Forge Custom UI runs as a [global page and issue panel](../manifest.yml). A Jira request begins with the trusted Forge context. The [resolver](../src/index.ts) prefers the panel issue ID. In the global workbench a user can enter an issue key. The [store](../src/services/reviewStore.ts) verifies access as that user. The recent list checks visibility before displaying summaries. It scans up to 20 records and is a convenience list, so use Jira search for a queue.
 
-- Reads the live Jira issue as the authenticated caller (`api.asUser()`): `summary`, Atlassian Document Format (`description`, flattened via `adfToPlainText`), and eligible CSV/TSV attachments (`<= 512 KB`).
-- Extracts **meter / NMI ID**, **outgoing register**, **incoming register**, **authorized work-order cutover**, **proposed standing-data effective time**, and the **interval readings CSV**.
-- Attaches explicit provenance (`source` + quoted `evidence` sentence) to every extracted value and preserves explicit UTC offsets (`Z`, `+10:00`, `+09:30`, `-05:00`) verbatim.
-- **Never guesses:** Missing fields are surfaced explicitly in `missingFields` and left blank in the UI binding form so an incomplete work order evaluates deterministically to `INSUFFICIENT_EVIDENCE` (`BLOCKED`) rather than silently inheriting sample data.
+[Work-order context](../src/services/workOrderContext.ts) reads the summary, description and attachments as the caller. The extractor records the line that supplied each field and flags conflicts. It prefers a single recognizable interval export, rejecting ambiguous candidates, read errors and files over 512 KiB. It parses constrained descriptions and attachments. It does not infer an effective time from generic Jira dates or issue comments.
 
----
+The first save re-reads Jira and checks the displayed fingerprint. An editor can record an incomplete ticket as blocked. A malformed file or contradictory evidence needs correction first. Later rechecks read the live issue and file again. Old readings cannot silently stand in for a removed file. Saving an issue review requires Jira Edit Issues permission. Posting evidence is a separate, confirmed action using the caller's Add Comments permission.
 
-## 3. Deterministic Replay Semantics (`src/domain/meterReplayEngine.ts`, `src/domain/csvParser.ts`)
+## 2. What the engine computes
 
-- **Strict timestamp validation:** Rejects naive timestamps without explicit UTC offsets (`MISSING_TIMEZONE_OFFSET`), invalid calendar dates (e.g. Feb 30), and impossible offsets (`> +14:00` or minutes `> 59`).
-- **Half-open validity windows:** Every register segment `[start, end)` includes `start` and excludes `end`. A reading at `t === cutoverTime` maps strictly to the incoming register.
-- **Exact integer Watt-hour (`Wh`) arithmetic:** Stores, sums, and diffs non-negative safe integer `Wh` values to prevent floating-point rounding drift; formats `kWh` strictly at display boundaries.
-- **CSV hardening:** Supports CSV and TSV with optional header rows, `#` comments, CRLF/LF line endings, and strips leading UTF-8 BOM (`\uFEFF`) from spreadsheet exports.
-- **Typed verdict & defect taxonomy:**
-  - `PASSED`: zero errors and zero sufficiency defects.
-  - `FAILED`: `REGISTER_MISASSIGNMENT`, `OVERLAPPING_MAPPING`, `COVERAGE_GAP`, or `DUPLICATE_INTERVAL`.
-  - `INSUFFICIENT_EVIDENCE`: missing cutover timestamp, empty series, invalid timestamp/offset, non-integer Wh, or invalid register window.
-- **Audit reproducibility:** Computes canonical SHA-256 `inputDigest` over `POLICY_VERSION`, normalized cutovers/segments, and sorted UTC intervals, plus row-level `changeSincePreviousRun` diffs (`RESOLVED_MISMATCH`, `NEW_MISMATCH`, `ASSIGNMENT_CHANGED`, `NEW_INTERVAL`).
+[The engine](../src/domain/meterReplayEngine.ts) compares half-open register windows. For an interval [start, end), a unique register must cover the **whole** interval on each schedule. The first interval at the switch belongs to the incoming register. A switch inside a reading needs better evidence. The engine never splits or prorates that reading.
 
----
+- Measure each valid interval in whole non-negative Wh. Compare UTC instants. Display the work-order offset in the UI.
+- For each row with unique assignments, count its Wh once if the assigned registers differ. Record each register's proposed minus authorized Wh separately.
+- A zero total difference is compatible with a nonzero disputed quantity. Summing absolute register deltas would double-count simple transfers.
+- Identify duplicate timestamps, overlapping assignments, unmapped spans and [reading coverage](../src/domain/readWindow.ts). The checked grid has at most 288 slots. Both switches need surrounding evidence. An optional declared window catches missing first and last rows. With no declaration, the result covers only the observed span.
+- A proven error can coexist with missing rows. The app reports the observed part with a partial-data warning. If the dispute is completely hidden it reports insufficient evidence and an unknown amount. Both outcomes prevent release.
 
-## 4. Dual-Layer Settlement Release Gate (`src/domain/releaseGate.ts`, `src/releaseValidator.ts`)
+The input digest covers normalized replay inputs, the evidence policy, expected window and channel details. Separately, a [material fingerprint](../src/domain/materialChange.ts) covers the trimmed summary, normalized description text and sorted attachment IDs, names and sizes. This distinction matters. A wording change may require a new review even when the energy inputs are identical. Neither digest proves that the original field observation was truthful.
 
-MeterTrace separates **portfolio discovery** from **authoritative workflow enforcement**:
+### File contract
 
-1. **Portfolio JQL index (`jira:entityProperty`, advisory search):**
-   - Collapses every issue-bound verification to `CLEAR`, `BLOCKED`, or `STALE` and publishes it to the `metertrace` Jira issue property (`meterTraceGate`, `meterTraceVerdict`, `meterTraceMisassignedWh`) using `api.asApp()`.
-   - Writing as the app ensures Jira marks the event `selfGenerated` so publishing the gate never triggers false staleness.
-   - Enables cross-project queries such as `meterTraceGate = BLOCKED ORDER BY updated DESC`.
-2. **Enforced Jira workflow gate (`jira:workflowValidator`, authoritative):**
-   - Attach **MeterTrace settlement release gate** to any release transition (for example *Release for settlement*).
-   - Reads the authoritative verification record directly from **Forge KVS** (`issue:<issueId>`), never from the user-editable Jira issue property.
-   - **Live Jira freshness check:** Even when KVS shows `CLEAR`, the validator queries the live Jira issue (`api.asApp().requestJira`) and compares its live SHA-256 `materialFingerprint` against `record.sourceMaterialFingerprint` before returning `{ result: true }`. This closes the window between a material Jira edit and asynchronous `avi:jira:updated:issue` trigger delivery.
-   - **Strictly fail-closed:** Blocks the transition with exact diagnostic counts (misassigned intervals + kWh, overlaps, gaps, duplicates, staleness reason, or insufficient evidence) and revision tag (`Rev #N, sha256:...`) whenever KVS is unreadable, live Jira state is unavailable, or the gate is anything other than fresh `CLEAR`.
+Use `interval_start,wh,duration_minutes` in a plain CSV or TSV. A timestamp must name the interval start with `Z` or an explicit UTC offset. Duration must be a consistent positive integer in minutes. A two-column attachment defaults to five minutes. Include duration explicitly for other cadences. No automatic conversion from a CSV kWh column is performed. One [NEM12 subset](INDUSTRIAL.md) is supported separately.
 
----
+## 3. Save and release are different operations
 
-## 5. Material-Change Staleness & Fail-Closed Re-Verification (`src/domain/materialChange.ts`, `src/domain/reverify.ts`)
+Issue reviews use an issue ID key. Personal samples use a separate account key. A stored issue review has the latest inputs, row comparisons, source metadata, digests and up to **25 revision summaries**. Each summary includes the status and changes. Older entries are summaries, not an archive of every prior file. Re-verification compares the newest accepted inputs against the previous snapshot.
 
-- **Zero-noise staleness:** Computes a canonical SHA-256 `materialFingerprint` over `summary`, flattened `description`, and sorted attachment metadata (`id:filename:size`). Non-material Jira updates (`assignee`, `priority`, `labels`, `status`) do not invalidate a passing verification.
-- **Live re-read on Re-verify:** Clicking **Re-verify against Jira** calls `readWorkOrderContextAsUser` to re-extract the live ticket and CSV attachment, computes exact field-level `InputChange` diffs (`from -> to` + quoted sentence provenance), persists `inputChangesFromJira` into the new audit revision, and recomputes the gate.
-- **Fail-closed error handling:** If Jira context cannot be read (`502`), an attachment exceeds 512 KB / fails HTTP fetch (`422`), or the live attached CSV fails validation (`422`), re-verification aborts without clearing `STALE` or falling back to old passing intervals.
-- **Anti-bypass comment writeback (`postVerificationCommentAsUser`):**
-  - Refuses (`409 Conflict`) to post verification evidence notes while a review is `STALE_SOURCE_UPDATED` or `SOURCE_DELETED`.
-  - On `FRESH` reviews, stores comment timestamps under an isolated Forge KVS key (`comment:<issueId>`) rather than overwriting `issue:<issueId>`, eliminating lost-update races against concurrent staleness triggers, deletions, or new audit revisions.
+A short-lived KVS key with `FAIL_IF_EXISTS` serializes issue writers. The lock is released in a finally block and has a two-minute expiry. [Large records](../src/services/recordCodec.ts) are packed as gzip plus base64. The app holds back records above its size budget. Storage is written before publishing the JQL projection. A subsequent source change or policy mismatch causes a hold. An index failure is visible without losing the authoritative save.
 
----
+Jira update and deletion events can mark reviews stale. The app checks the material fingerprint on reads to tolerate missed events. The [workflow validator](../src/releaseValidator.ts) is the decisive check on **each transition to which an admin attaches it**. It rejects unverified tickets and material edits on the transition screen. For a candidate pass it checks the stored issue identity, freshness, current policy, latest passing revision and matching input digest. It recomputes the result from stored inputs and compares the current Jira fingerprint as the app. If it cannot establish freshness, the transition stays on hold.
 
-## 6. Forge Storage, Access Control & Atlassian MCP (`src/services/reviewStore.ts`, `src/index.ts`)
+Jira and Forge storage do not share an atomic transaction. A final read minimizes the update race, but does not lock Jira or external settlement systems. The validator can only govern the configured Jira transitions.
 
-- **Key isolation:**
-  - `sample:<accountId>`: per-installation, per-caller sandbox state.
-  - `issue:<issueId>`: bound to immutable numeric Jira issue ID so issue key renames (`GRID-42` -> `OPS-99`) preserve audit continuity.
-- **Per-call caller authorization:** Every issue-bound UI resolver, Global Page list item, comment writeback, and Rovo/MCP invocation validates caller visibility via `api.asUser().requestJira('/rest/api/3/issue/{idOrKey}')` before reading Forge KVS.
-- **External MCP & Rovo (`rovo:mcp`, `rovo:agent`, `rovo:skill`):**
-  - Exposes `review-meter-change` (`actionVerb: GET`) and `compare-cutover-boundary` (`actionVerb: GET`, `simulationOnly: true`) over Atlassian Rovo MCP (`https://mcp.atlassian.com/v1/mcp`, OAuth 2.1 + PKCE). See [docs/MCP_INTEGRATION.md](MCP_INTEGRATION.md) for site-admin setup and client snippets.
-  - Anonymous agent invocations without `accountId` receive an ephemeral in-memory sample record (`ephemeralSampleRecord()`) and never write to Forge KVS.
+## 4. Search, agents and permissions
+
+| Surface | Authority and boundaries |
+| --- | --- |
+| User interface | Can preview locally. An authorized Jira editor can verify the actual ticket. |
+| `meterTraceGate` | Index of CLEAR, BLOCKED or STALE. Only tickets with a published property appear. |
+| `meterTraceVerdict` | Index of PASSED, FAILED or INSUFFICIENT_EVIDENCE. Check the gate too, since a previous verdict can be stale. |
+| `meterTraceMisassignedWh` | Searchable observed Wh. Unknown and stale quantities are omitted on the latest publication. Partial amounts may be lower bounds. |
+| Workflow validator | Uses Forge storage and current Jira fields. A changed issue property cannot override it. |
+| [Rovo and MCP](MCP_INTEGRATION.md) | Read the saved review with user access or compare a hypothetical boundary against its saved inputs. No approval, write or Jira correction. |
+
+Forge uses `read:jira-work` to read checks and work orders, `write:jira-work` for the issue property and explicitly requested comments, and `storage:app` for the review store. See [data handling](../PRIVACY.md).
+
+## Verification
+
+The [test kit](../judge-kit/README.md) includes a full case, its correction, hidden rows, missing fields and an industrial channel. [Recorded checks](LIVE_TEST.md) are reproducible locally. The [industrial study](INDUSTRIAL.md) compares the application with a Python array calculation. A standalone sample uses the same engine and React UI with tab-local state. The hosted bundle requires the Forge bridge and fails visibly on an authorization or bootstrap error.

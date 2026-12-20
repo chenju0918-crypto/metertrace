@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.woff2 binary
+*.zip binary
+# Keep the standalone release byte-identical to the file served by Pages.
+judge-kit/MeterTrace-Replay.html binary

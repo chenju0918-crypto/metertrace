@@ -1,8 +1,12 @@
+import { decisionBrief } from '../domain/decisionBrief';
+import { decodeRecord, encodeRecord } from './recordCodec';
 import api, { route } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { parseIntervalCsv } from '../domain/csvParser';
 import {
   POLICY_VERSION,
+  energyBasis,
+  energyNote,
   evaluateMeterChange,
   formatKwhFromWh,
   formatWh,
@@ -16,11 +20,7 @@ import { InputChange } from '../domain/reverify';
 import { adfToPlainText } from '../domain/workOrderExtractor';
 import { publishReleaseGateProperty } from './workOrderContext';
 
-export type ReviewSourceState =
-  | 'SAMPLE_SANDBOX'
-  | 'FRESH'
-  | 'STALE_SOURCE_UPDATED'
-  | 'SOURCE_DELETED';
+export type ReviewSourceState = 'SAMPLE_SANDBOX' | 'FRESH' | 'STALE_SOURCE_UPDATED' | 'SOURCE_DELETED';
 
 export interface ReviewRevisionEntry {
   revisionNumber: number;
@@ -51,6 +51,8 @@ export interface StoredReviewRecord {
   sourceIssueUpdatedAt: string | null;
   /** SHA-256 over summary, description and attachments at verification time. */
   sourceMaterialFingerprint?: string | null;
+  sourceFile?: string;
+  indexWarning?: string;
   sourceState: ReviewSourceState;
   staleReason: string | null;
   staleDetectedAtIso: string | null;
@@ -103,17 +105,30 @@ export interface ReviewStoreAdapters {
     issueId: string,
     adfBody: unknown,
   ) => Promise<{ ok: true; commentId: string } | { ok: false; status: number; error: string }>;
-  publishReleaseGate?: (issueId: string, property: ReleaseGateProperty) => Promise<void>;
+  // Serialize the check of a revision and its write, including stale triggers.
+  withIssueWrite?: <T>(issueId: string, persist: () => Promise<T>) => Promise<T>;
+  canVerify?: (issueId: string) => Promise<boolean>;
+  publishReleaseGate?: (issueId: string, property: ReleaseGateProperty) => Promise<boolean | void>;
 }
 
 export function buildReleaseGateProperty(record: StoredReviewRecord): ReleaseGateProperty {
   const ev = record.latestEvaluation;
+  const gate = computeReleaseGate({ status: ev.status, sourceState: record.sourceState });
+  const basis = gate === 'STALE' ? 'STALE' : energyBasis(ev);
+  // Omit the number entirely so an unknown or old value cannot satisfy a
+  // numeric JQL filter. A partial observed amount is a lower bound only.
+  const quantified = basis !== 'UNKNOWN' && basis !== 'STALE';
   return {
-    gate: computeReleaseGate({ status: ev.status, sourceState: record.sourceState }),
+    gate,
     verdict: ev.status,
     sourceState: record.sourceState,
-    misassignedWh: ev.misassignedWh,
-    misassignedIntervals: ev.misassignedIntervalCount,
+    energyBasis: basis,
+    ...(quantified
+      ? {
+          misassignedWh: ev.misassignedWh,
+          misassignedIntervals: ev.misassignedIntervalCount,
+        }
+      : {}),
     revision: record.revisions[0]?.revisionNumber || record.revisions.length || 1,
     inputDigest: ev.inputDigest,
     reviewedAt: record.updatedAtIso,
@@ -173,9 +188,22 @@ function clonePresetInput(presetId?: string): MeterEvaluationInput {
 }
 
 export function createReviewStore(adapters: ReviewStoreAdapters) {
+  async function write<T>(issueId: string, persist: () => Promise<T>): Promise<T> {
+    return adapters.withIssueWrite ? adapters.withIssueWrite(issueId, persist) : persist();
+  }
+
   async function publishGate(record: StoredReviewRecord): Promise<void> {
     if (record.kind !== 'JIRA_ISSUE' || !record.jiraIssueId || !adapters.publishReleaseGate) return;
-    await adapters.publishReleaseGate(record.jiraIssueId, buildReleaseGateProperty(record));
+    try {
+      if (
+        (await adapters.publishReleaseGate(record.jiraIssueId, buildReleaseGateProperty(record))) !==
+        false
+      )
+        return;
+    } catch {
+      /* KVS remains authoritative even while Jira indexing is unavailable. */
+    }
+    record.indexWarning = 'Review saved. Jira search could not be updated. Re-verify to retry indexing.';
   }
 
   async function fetchJiraIssueAsUser(issueIdOrKey: string) {
@@ -186,6 +214,11 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     return adapters.fetchJiraIssue(trimmed);
   }
 
+  function refreshSample(record: StoredReviewRecord) {
+    if (record.latestEvaluation.policyVersion === POLICY_VERSION) return record;
+    return { ...record, latestEvaluation: evaluateMeterChange(record.input) };
+  }
+
   async function getOrCreateSampleReview(
     accountId: string,
     options?: { reset?: boolean; presetId?: string },
@@ -194,7 +227,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     if (!options?.reset) {
       const existing = await adapters.get<StoredReviewRecord>(key);
       if (existing) {
-        return existing;
+        return refreshSample(existing);
       }
     }
 
@@ -228,7 +261,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
 
   async function getSampleReviewIfExists(accountId: string): Promise<StoredReviewRecord | null> {
     const existing = await adapters.get<StoredReviewRecord>(sampleKeyForAccount(accountId));
-    return existing || null;
+    return existing ? refreshSample(existing) : null;
   }
 
   async function updateAndRecheckSampleReview(
@@ -260,6 +293,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
 
   async function getIssueReviewAsUser(
     issueIdOrKey: string,
+    options?: { readOnly?: boolean },
   ): Promise<
     | { ok: true; exists: true; record: StoredReviewRecord; issue: JiraIssueSnapshot }
     | { ok: true; exists: false; issue: JiraIssueSnapshot }
@@ -279,7 +313,7 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
       return { ok: true, exists: false, issue };
     }
 
-    let nextRecord = existing;
+    let nextRecord = { ...existing, jiraIssueStatus: issue.statusName };
     const issueMovedOrRenamed =
       existing.jiraIssueKey !== issue.key || existing.jiraIssueSummary !== issue.summary;
     const outdated = existing.latestEvaluation.policyVersion !== POLICY_VERSION;
@@ -292,17 +326,27 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
         jiraIssueSummary: issue.summary,
         jiraIssueStatus: issue.statusName,
         sourceState: issueUpdatedAfterReview ? 'STALE_SOURCE_UPDATED' : existing.sourceState,
-        staleReason: outdated ? "Evidence rules changed. Re-verify against Jira." : issueUpdatedAfterReview
-          ? `Jira issue ${issue.key} was modified (${issue.updated}) after the last saved verification.`
-          : existing.staleReason,
+        staleReason: outdated
+          ? 'Evidence rules changed. Re-verify against Jira.'
+          : issueUpdatedAfterReview
+            ? `Jira issue ${issue.key} was modified (${issue.updated}) after the last saved verification.`
+            : existing.staleReason,
         staleDetectedAtIso: issueUpdatedAfterReview
           ? existing.staleDetectedAtIso || new Date().toISOString()
           : existing.staleDetectedAtIso,
       };
-      await adapters.set(issueStorageKey(issue.id), nextRecord);
-      if (nextRecord.sourceState !== existing.sourceState) {
-        await publishGate(nextRecord);
-      }
+      if (!options?.readOnly)
+        await write(issue.id, async () => {
+          const latest = await adapters.get<StoredReviewRecord>(issueStorageKey(issue.id));
+          if (
+            latest &&
+            latest.updatedAtIso === existing.updatedAtIso &&
+            latest.sourceState === existing.sourceState
+          ) {
+            await adapters.set(issueStorageKey(issue.id), nextRecord);
+            if (nextRecord.sourceState !== existing.sourceState) await publishGate(nextRecord);
+          }
+        });
     }
 
     const hydratedRecord: StoredReviewRecord = commentMeta
@@ -321,6 +365,8 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     accountId: string;
     input: Omit<MeterEvaluationInput, 'reviewId'> & { reviewId?: string };
     expectedFingerprint?: string;
+    expectedRevision?: number;
+    sourceFile?: string;
     inputChangesFromJira?: InputChange[];
   }): Promise<
     | { ok: true; record: StoredReviewRecord; issue: JiraIssueSnapshot }
@@ -333,98 +379,135 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
 
     const issue = jiraLookup.issue;
     const key = issueStorageKey(issue.id);
-    const existing = await adapters.get<StoredReviewRecord>(key);
-    const now = new Date().toISOString();
+    return write(
+      issue.id,
+      async (): Promise<
+        | { ok: true; record: StoredReviewRecord; issue: JiraIssueSnapshot }
+        | { ok: false; status: number; error: string }
+      > => {
+        const existing = await adapters.get<StoredReviewRecord>(key);
+        const now = new Date().toISOString();
 
-    if (params.expectedFingerprint && params.expectedFingerprint !== issue.materialFingerprint) {
-      return { ok: false, status: 409, error: 'Work order changed during verification. Reload and retry.' };
-    }
-    const fullInput: MeterEvaluationInput = {
-      ...params.input,
-      reviewId: `JIRA-${issue.id}`,
-    };
-
-    const evaluation = evaluateMeterChange(fullInput, existing?.latestEvaluation || null);
-    const nextRevNumber = existing
-      ? (existing.revisions[0]?.revisionNumber || existing.revisions.length) + 1
-      : 1;
-    const rev = makeRevisionEntry(
-      nextRevNumber,
-      params.accountId,
-      fullInput,
-      evaluation,
-      issue.updated || null,
-      now,
-    );
-    if (params.inputChangesFromJira && params.inputChangesFromJira.length > 0) {
-      rev.inputChangesFromJira = params.inputChangesFromJira;
-    }
-
-    const draftRecord: StoredReviewRecord = {
-      reviewId: `JIRA-${issue.id}`,
-      kind: 'JIRA_ISSUE',
-      ownerAccountId: existing?.ownerAccountId || params.accountId,
-      jiraIssueId: issue.id,
-      jiraIssueKey: issue.key,
-      jiraIssueSummary: issue.summary,
-      jiraIssueStatus: issue.statusName,
-      sourceIssueUpdatedAt: issue.updated || null,
-      sourceMaterialFingerprint: issue.materialFingerprint || null,
-      sourceState: 'FRESH',
-      staleReason: null,
-      staleDetectedAtIso: null,
-      input: fullInput,
-      latestEvaluation: evaluation,
-      revisions: [rev, ...(existing?.revisions || [])].slice(0, MAX_REVISIONS),
-      lastCommentId: existing?.lastCommentId || null,
-      lastCommentAtIso: existing?.lastCommentAtIso || null,
-      createdAtIso: existing?.createdAtIso || now,
-      updatedAtIso: now,
-    };
-
-    // Publish the JQL-indexed release gate, then re-read Jira so the property write
-    // can never be mistaken for an external work-order change.
-    await publishGate(draftRecord);
-    let record = draftRecord;
-    if (adapters.publishReleaseGate) {
-      const refreshed = await fetchJiraIssueAsUser(issue.id);
-      if (refreshed.ok && refreshed.issue.updated) {
-        record = {
-          ...draftRecord,
-          sourceIssueUpdatedAt: refreshed.issue.updated,
-          // Keep the fingerprint of the evidence actually evaluated.
+        if (adapters.canVerify && !(await adapters.canVerify(issue.id))) {
+          return {
+            ok: false,
+            status: 403,
+            error:
+              'Edit Issues permission is required to save a verification. Ask a Jira project editor.',
+          };
+        }
+        const revision = existing?.revisions[0]?.revisionNumber || existing?.revisions.length || 0;
+        if (params.expectedRevision !== undefined && params.expectedRevision !== revision) {
+          return {
+            ok: false,
+            status: 409,
+            error: 'A newer verification was saved. Reopen this work order.',
+          };
+        }
+        if (params.expectedFingerprint && params.expectedFingerprint !== issue.materialFingerprint) {
+          return {
+            ok: false,
+            status: 409,
+            error: 'Work order changed during verification. Reload and retry.',
+          };
+        }
+        const fullInput: MeterEvaluationInput = {
+          ...params.input,
+          reviewId: `JIRA-${issue.id}`,
         };
-      }
-    }
 
-    await adapters.set(key, record);
-    return { ok: true, record, issue };
+        const evaluation = evaluateMeterChange(fullInput, existing?.latestEvaluation || null);
+        const nextRevNumber = existing
+          ? (existing.revisions[0]?.revisionNumber || existing.revisions.length) + 1
+          : 1;
+        const rev = makeRevisionEntry(
+          nextRevNumber,
+          params.accountId,
+          fullInput,
+          evaluation,
+          issue.updated || null,
+          now,
+        );
+        if (params.inputChangesFromJira && params.inputChangesFromJira.length > 0) {
+          rev.inputChangesFromJira = params.inputChangesFromJira;
+        }
+
+        const draftRecord: StoredReviewRecord = {
+          reviewId: `JIRA-${issue.id}`,
+          kind: 'JIRA_ISSUE',
+          ownerAccountId: existing?.ownerAccountId || params.accountId,
+          jiraIssueId: issue.id,
+          jiraIssueKey: issue.key,
+          jiraIssueSummary: issue.summary,
+          jiraIssueStatus: issue.statusName,
+          sourceIssueUpdatedAt: issue.updated || null,
+          sourceMaterialFingerprint: issue.materialFingerprint || null,
+          ...(params.sourceFile ? { sourceFile: params.sourceFile } : {}),
+          sourceState: 'FRESH',
+          staleReason: null,
+          staleDetectedAtIso: null,
+          input: fullInput,
+          latestEvaluation: evaluation,
+          revisions: [rev, ...(existing?.revisions || [])].slice(0, MAX_REVISIONS),
+          lastCommentId: existing?.lastCommentId || null,
+          lastCommentAtIso: existing?.lastCommentAtIso || null,
+          createdAtIso: existing?.createdAtIso || now,
+          updatedAtIso: now,
+        };
+
+        // Store the authoritative review first. A failed write must never publish CLEAR.
+        await adapters.set(key, draftRecord);
+        let record = draftRecord;
+        if (adapters.publishReleaseGate && draftRecord.sourceMaterialFingerprint) {
+          const refreshed = await fetchJiraIssueAsUser(issue.id).catch(() => null);
+          if (
+            !refreshed?.ok ||
+            !refreshed.issue.materialFingerprint ||
+            workOrderChangedSinceReview(draftRecord, refreshed.issue)
+          ) {
+            record = {
+              ...draftRecord,
+              sourceState: 'STALE_SOURCE_UPDATED',
+              staleDetectedAtIso: new Date().toISOString(),
+              staleReason:
+                'The live work order changed or became unavailable while saving. Re-verify against Jira.',
+            };
+            await adapters.set(key, record);
+          }
+        }
+        await publishGate(record);
+        return { ok: true, record, issue };
+      },
+    );
   }
 
   async function listAccessibleIssueReviews(): Promise<StoredReviewRecord[]> {
     const results = await adapters.listByPrefix<StoredReviewRecord>('issue:', 20);
     const accessible: StoredReviewRecord[] = [];
-    for (const item of results) {
-      const rec = item.value;
-      if (!rec.jiraIssueId) continue;
-      const jiraLookup = await fetchJiraIssueAsUser(rec.jiraIssueId);
-      if (!jiraLookup.ok) {
-        continue;
-      }
-      const issue = jiraLookup.issue;
-      const isStale = rec.sourceState === 'FRESH' && (rec.latestEvaluation.policyVersion !== POLICY_VERSION || workOrderChangedSinceReview(rec, issue));
-
-      accessible.push({
-        ...rec,
-        jiraIssueKey: issue.key,
-        jiraIssueSummary: issue.summary,
-        jiraIssueStatus: issue.statusName,
-          sourceState: isStale ? 'STALE_SOURCE_UPDATED' : rec.sourceState,
-      });
+    // A bounded fan-out keeps the workbench responsive without bypassing per-user visibility.
+    for (let i = 0; i < results.length; i += 4) {
+      await Promise.all(
+        results.slice(i, i + 4).map(async ({ value: rec }) => {
+          if (!rec.jiraIssueId || rec.kind !== 'JIRA_ISSUE' || rec.sourceState === 'SOURCE_DELETED')
+            return;
+          const lookup = await fetchJiraIssueAsUser(rec.jiraIssueId).catch(() => null);
+          if (!lookup?.ok || lookup.issue.id !== rec.jiraIssueId) return;
+          const issue = lookup.issue;
+          const stale =
+            rec.sourceState === 'FRESH' &&
+            (rec.latestEvaluation.policyVersion !== POLICY_VERSION ||
+              workOrderChangedSinceReview(rec, issue));
+          accessible.push({
+            ...rec,
+            jiraIssueKey: issue.key,
+            jiraIssueSummary: issue.summary,
+            jiraIssueStatus: issue.statusName,
+            sourceState: stale ? 'STALE_SOURCE_UPDATED' : rec.sourceState,
+          });
+        }),
+      );
     }
-
-    accessible.sort((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
-    return accessible;
+    return accessible.sort((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
   }
 
   async function postVerificationCommentAsUser(
@@ -457,14 +540,31 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     const ev = record.latestEvaluation;
     const revNo = record.revisions[0]?.revisionNumber || record.revisions.length;
 
+    const brief = decisionBrief(record.input, ev);
     const lines = [
       `MeterTrace Verification Evidence (Rev ${revNo})`,
       `Status: ${ev.status} | Policy: ${ev.policyVersion}`,
       `Meter / NMI: ${record.input.nmiOrMeterId} (${record.input.oldRegisterId} -> ${record.input.newRegisterId})`,
       `Authorized Work-Order Cutover: ${record.input.authorizedCutoverIso || 'Not provided'}`,
       `Proposed Register Effective Time: ${record.input.proposedCutoverIso || 'Not provided'}`,
-      `Intervals Checked: ${ev.totalIntervalCount} | Total Authorized: ${formatKwhFromWh(ev.totalAuthorizedWh)} | Total Ledger Delta: ${formatKwhFromWh(ev.totalEnergyDeltaWh)}`,
-      `Misassigned Intervals: ${ev.misassignedIntervalCount} (${formatKwhFromWh(ev.misassignedWh)} / ${formatWh(ev.misassignedWh)})`,
+      `Source: ${record.sourceFile || 'Jira work order'} | Evidence: ${energyBasis(ev)}`,
+      energyNote(ev),
+      brief.nextAction,
+      ...(brief.registerChanges || []).map((r) => 'Register ' + r.registerId + ' difference ' + r.change),
+      ...brief.missingWindows
+        .slice(0, 4)
+        .map((g) => 'Request readings from ' + g.fromUtc + ' to ' + g.toUtc + ' (exclusive).'),
+      ...(ev.coverage?.expected
+        ? [
+            `Coverage: ${ev.coverage.present}/${ev.coverage.expected} slots, ${ev.coverage.minutes} minutes each`,
+          ]
+        : []),
+      ...(energyBasis(ev) === 'UNKNOWN'
+        ? [`Valid readings: ${ev.totalIntervalCount}. No complete energy estimate.`]
+        : [
+            `Intervals Checked: ${ev.totalIntervalCount} | Total Authorized: ${formatKwhFromWh(ev.totalAuthorizedWh)} | Total Ledger Delta: ${formatKwhFromWh(ev.totalEnergyDeltaWh)}`,
+            `Misassigned Intervals: ${ev.misassignedIntervalCount} (${formatKwhFromWh(ev.misassignedWh)} / ${formatWh(ev.misassignedWh)})`,
+          ]),
       `Overlaps: ${ev.overlapCount} | Coverage Gaps: ${ev.gapCount} | Duplicates: ${ev.duplicateCount}`,
       `Input Digest (SHA-256): ${ev.inputDigest}`,
     ];
@@ -484,7 +584,8 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
           {
             type: 'panel',
             attrs: {
-              panelType: ev.status === 'PASSED' ? 'success' : ev.status === 'FAILED' ? 'error' : 'warning',
+              panelType:
+                ev.status === 'PASSED' ? 'success' : ev.status === 'FAILED' ? 'error' : 'warning',
             },
             content: [
               {
@@ -552,26 +653,37 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
     reason?: string;
   }): Promise<{ updated: boolean }> {
     const key = issueStorageKey(params.issueId);
-    const existing = await adapters.get<StoredReviewRecord>(key);
-    if (!existing) {
-      return { updated: false };
-    }
+    return write(params.issueId, async () => {
+      const existing = await adapters.get<StoredReviewRecord>(key);
+      if (!existing) {
+        return { updated: false };
+      }
 
-    const now = new Date().toISOString();
-    const next: StoredReviewRecord = {
-      ...existing,
-      jiraIssueKey: params.issueKey || existing.jiraIssueKey,
-      sourceState: params.deleted ? 'SOURCE_DELETED' : 'STALE_SOURCE_UPDATED',
-      staleReason: params.deleted
-        ? `Linked Jira issue ${params.issueKey || params.issueId} was deleted.`
-        : params.reason ||
-          `Linked Jira issue ${params.issueKey || existing.jiraIssueKey || params.issueId} changed.`,
-      staleDetectedAtIso: now,
-    };
+      // A queued update already included in a later review must not undo it.
+      if (
+        !params.deleted &&
+        (existing.sourceState === 'SOURCE_DELETED' ||
+          (params.issueUpdatedAt &&
+            existing.sourceIssueUpdatedAt &&
+            Date.parse(params.issueUpdatedAt) <= Date.parse(existing.sourceIssueUpdatedAt)))
+      )
+        return { updated: false };
+      const now = new Date().toISOString();
+      const next: StoredReviewRecord = {
+        ...existing,
+        jiraIssueKey: params.issueKey || existing.jiraIssueKey,
+        sourceState: params.deleted ? 'SOURCE_DELETED' : 'STALE_SOURCE_UPDATED',
+        staleReason: params.deleted
+          ? `Linked Jira issue ${params.issueKey || params.issueId} was deleted.`
+          : params.reason ||
+            `Linked Jira issue ${params.issueKey || existing.jiraIssueKey || params.issueId} changed.`,
+        staleDetectedAtIso: now,
+      };
 
-    await adapters.set(key, next);
-    await publishGate(next);
-    return { updated: true };
+      await adapters.set(key, next);
+      if (!params.deleted) await publishGate(next);
+      return { updated: true };
+    });
   }
 
   return {
@@ -588,22 +700,39 @@ export function createReviewStore(adapters: ReviewStoreAdapters) {
 }
 
 const forgeAdapters: ReviewStoreAdapters = {
-  get: <T,>(key: string) => kvs.get<T>(key),
-  set: (key: string, value: unknown) => kvs.set(key, value),
-  listByPrefix: async <T,>(prefix: string, limit: number) => {
+  get: async <T>(key: string) => decodeRecord<T | undefined>(await kvs.get(key)),
+  set: (key: string, value: unknown) => kvs.set(key, encodeRecord(value)),
+  withIssueWrite: async <T>(issueId: string, persist: () => Promise<T>) => {
+    const key = 'write:' + issueId;
+    // Longer than an interactive Forge invocation. Expiry also covers a terminated invocation.
+    try {
+      await kvs.set(key, true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { unit: 'MINUTES', value: 2 } });
+    } catch {
+      throw new Error('The review is busy or storage is unavailable. Reopen the issue and retry.');
+    }
+    try {
+      return await persist();
+    } finally {
+      await kvs.delete(key).catch(() => undefined);
+    }
+  },
+  listByPrefix: async <T>(prefix: string, limit: number) => {
     const res = await kvs
       .query()
       .where('key', WhereConditions.beginsWith(prefix))
       .limit(limit)
-      .getMany<T>();
-    return res.results.map((r) => ({ key: r.key, value: r.value }));
+      .getMany<unknown>();
+    return res.results.map((r) => ({ key: r.key, value: decodeRecord<T>(r.value) }));
   },
   fetchJiraIssue: async (issueIdOrKey: string) => {
     const response = await api
       .asUser()
-      .requestJira(route`/rest/api/3/issue/${issueIdOrKey}?fields=summary,status,updated,description,attachment`, {
-        headers: { Accept: 'application/json' },
-      });
+      .requestJira(
+        route`/rest/api/3/issue/${issueIdOrKey}?fields=summary,status,updated,description,attachment`,
+        {
+          headers: { Accept: 'application/json' },
+        },
+      );
 
     if (response.status === 404) {
       return {
@@ -639,6 +768,18 @@ const forgeAdapters: ReviewStoreAdapters = {
       };
     };
 
+    if (
+      !data.id ||
+      !data.key ||
+      typeof data.fields?.summary !== 'string' ||
+      !Array.isArray(data.fields.attachment)
+    ) {
+      return {
+        ok: false,
+        status: 502,
+        error: 'Jira did not return complete work order fields. Check issue access and attachments.',
+      };
+    }
     return {
       ok: true,
       issue: {
@@ -656,16 +797,14 @@ const forgeAdapters: ReviewStoreAdapters = {
     };
   },
   postJiraComment: async (issueId: string, adfBody: unknown) => {
-    const commentRes = await api
-      .asUser()
-      .requestJira(route`/rest/api/3/issue/${issueId}/comment`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(adfBody),
-      });
+    const commentRes = await api.asUser().requestJira(route`/rest/api/3/issue/${issueId}/comment`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(adfBody),
+    });
 
     if (!commentRes.ok) {
       return {
@@ -676,6 +815,18 @@ const forgeAdapters: ReviewStoreAdapters = {
     }
     const commentJson = (await commentRes.json()) as { id: string };
     return { ok: true, commentId: commentJson.id };
+  },
+  canVerify: async (issueId) => {
+    const result = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/mypermissions?issueId=${issueId}&permissions=EDIT_ISSUES`, {
+        headers: { Accept: 'application/json' },
+      });
+    if (!result.ok) return false;
+    const body = (await result.json()) as {
+      permissions?: { EDIT_ISSUES?: { havePermission?: boolean } };
+    };
+    return body.permissions?.EDIT_ISSUES?.havePermission === true;
   },
   publishReleaseGate: publishReleaseGateProperty,
 };

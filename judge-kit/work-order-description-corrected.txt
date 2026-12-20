@@ -2,4 +2,5 @@ Planned replacement of interval meter MTR-9120 serving NMI 6203394810 (Riverside
 Outgoing register: REG-K4. Incoming register: REG-K7.
 Authorized field cutover recorded by crew lead: 2026-12-11T14:00:00+10:00.
 Proposed standing-data register effective timestamp from MDM change request CR-8104: 2026-12-11T14:00:00+10:00.
+Expected window: 2026-12-11T13:15:00+10:00 to 2026-12-11T14:45:00+10:00 every 5 min
 Interval reads exported from the MDM are attached (MTR-9120_interval_reads.csv). Verify before releasing the settlement run.

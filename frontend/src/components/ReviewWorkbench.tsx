@@ -1,923 +1,443 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useState, useMemo } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  Copy,
-  FileSpreadsheet,
-  GitCompare,
+  ArrowRight,
+  ArrowUpRight,
+  CalendarClock,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCheck,
+  FlaskConical,
+  FileInput,
   History,
-  Link2,
-  MessageSquarePlus,
-  RefreshCw,
+  MessageSquare,
   RotateCcw,
-  Search,
-  ShieldAlert,
+  Undo2,
+  TriangleAlert,
 } from 'lucide-react';
-import { formatIntervalsAsCsv } from '../../../src/domain/csvParser';
 import {
-  formatKwhFromWh,
-  formatWh,
-  IntervalComparisonRow,
-  MeterEvaluationInput,
+  energyBasis,
+  energyNote,
+  evaluateMeterChange,
+  type MeterEvaluationInput as Input,
 } from '../../../src/domain/meterReplayEngine';
-import { parseCsvPreview, openJiraSearch } from '../api/forgeClient';
+import { SAMPLE_PRESETS } from '../../../src/domain/sampleData';
+import { computeReleaseGate } from '../../../src/domain/releaseGate';
+import { parseStrictIsoWithOffset } from '../../../src/domain/timestamp';
+import type { StoredReviewRecord, DependencyContextReport } from '../types';
 import {
-  computeReleaseGate,
-  describeReleaseGate,
-  RELEASE_GATE_JQL,
-} from '../../../src/domain/releaseGate';
-import { DependencyContextReport, StoredReviewRecord } from '../types';
-import { ReviewStatusPill, RowChangePill, RowStatusPill } from './StatusPill';
+  title,
+  diagnosis,
+  time,
+  date,
+  offsetOf,
+  zoneLabel,
+  zoned,
+  gateOf,
+  kwh,
+  verdict,
+} from '../display';
+import { ReplayTimeline } from './ReplayTimeline';
+import { StatusPill } from './StatusPill';
+import { CopyEvidence, Evidence } from './Evidence';
+import { SandboxEditor } from './SandboxEditor';
 
-type TabKey = 'intervals' | 'registers' | 'history' | 'csv';
-type IntervalFilter = 'ALL' | 'EXCEPTIONS' | 'CHANGED';
-
-interface ReviewWorkbenchProps {
+interface Props {
   record: StoredReviewRecord;
-  dependencyContext: DependencyContextReport | null;
+  deps: DependencyContextReport | null;
   busy: boolean;
-  actionNotice: { tone: 'pass' | 'fail' | 'warn'; text: string } | null;
-  onRecheck: (nextInput: MeterEvaluationInput) => Promise<void>;
-  onResetSample?: () => Promise<void>;
-  onRecheckAgainstJira?: () => Promise<void>;
-  onPostJiraComment?: () => Promise<void>;
-  compact?: boolean;
+  onSave: (i: Input) => void;
+  onReset: (id: string) => void;
+  onRecheck: () => void;
+  onComment: () => void;
+  onTicket: (key: string) => void;
 }
-
-export const ReviewWorkbench: React.FC<ReviewWorkbenchProps> = ({
-  record,
-  dependencyContext,
+export function ReviewWorkbench({
+  record: r,
+  deps,
   busy,
-  actionNotice,
+  onSave,
+  onReset,
   onRecheck,
-  onResetSample,
-  onRecheckAgainstJira,
-  onPostJiraComment,
-  compact = false,
-}) => {
-  const [nmiOrMeterId, setNmiOrMeterId] = useState(record.input.nmiOrMeterId);
-  const [oldRegisterId, setOldRegisterId] = useState(record.input.oldRegisterId);
-  const [newRegisterId, setNewRegisterId] = useState(record.input.newRegisterId);
-  const [authorizedCutoverIso, setAuthorizedCutoverIso] = useState(
-    record.input.authorizedCutoverIso || '',
+  onComment,
+  onTicket,
+}: Props) {
+  const [draft, setDraft] = useState<Input | null>(null);
+  const [editor, setEditor] = useState(false);
+  const [custom, setCustom] = useState(false);
+  const [customError, setCustomError] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const sample = r.kind === 'SAMPLE_SANDBOX';
+  const stale = gateOf(r) === 'STALE';
+  const preset = SAMPLE_PRESETS.find((p) => p.input.reviewId === r.reviewId);
+  const input = draft || r.input;
+  const zone = offsetOf(input);
+  const ev = useMemo(
+    () => (draft ? evaluateMeterChange(draft, r.latestEvaluation) : r.latestEvaluation),
+    [draft, r],
   );
-  const [proposedCutoverIso, setProposedCutoverIso] = useState(
-    record.input.proposedCutoverIso || '',
-  );
-
-  const [csvDraft, setCsvDraft] = useState(() => formatIntervalsAsCsv(record.input.intervals));
-  const [csvErrors, setCsvErrors] = useState<string[]>([]);
-  const [activeTab, setActiveTab] = useState<TabKey>('intervals');
-  const [intervalFilter, setIntervalFilter] = useState<IntervalFilter>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedRowMs, setSelectedRowMs] = useState<number | null>(null);
-  const [copiedSummary, setCopiedSummary] = useState(false);
-
-  useEffect(() => {
-    setNmiOrMeterId(record.input.nmiOrMeterId);
-    setOldRegisterId(record.input.oldRegisterId);
-    setNewRegisterId(record.input.newRegisterId);
-    setAuthorizedCutoverIso(record.input.authorizedCutoverIso || '');
-    setProposedCutoverIso(record.input.proposedCutoverIso || '');
-    setCsvDraft(formatIntervalsAsCsv(record.input.intervals));
-    setCsvErrors([]);
-  }, [record]);
-
-  const ev = record.latestEvaluation;
-  const latestRev = record.revisions[0];
-  const releaseGate = computeReleaseGate({ status: ev.status, sourceState: record.sourceState });
-
-  const exceptionCount = useMemo(
-    () => ev.rows.filter((r) => r.status !== 'MATCHED').length,
-    [ev.rows],
-  );
-
-  const changedCount = useMemo(
-    () =>
-      ev.rows.filter(
-        (r) => r.changeSincePreviousRun !== 'NONE' && r.changeSincePreviousRun !== 'UNCHANGED',
-      ).length,
-    [ev.rows],
-  );
-
-  const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return ev.rows.filter((row) => {
-      if (intervalFilter === 'EXCEPTIONS' && row.status === 'MATCHED') return false;
-      if (
-        intervalFilter === 'CHANGED' &&
-        (row.changeSincePreviousRun === 'NONE' || row.changeSincePreviousRun === 'UNCHANGED')
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        row.intervalStartIso.toLowerCase().includes(q) ||
-        row.intervalStartUtcIso.toLowerCase().includes(q) ||
-        (row.authorizedRegisterId || '').toLowerCase().includes(q) ||
-        (row.proposedRegisterId || '').toLowerCase().includes(q) ||
-        row.status.toLowerCase().includes(q)
-      );
-    });
-  }, [ev.rows, intervalFilter, searchQuery]);
-
-  const selectedRow: IntervalComparisonRow | null = useMemo(() => {
-    if (selectedRowMs !== null) {
-      const exact = ev.rows.find((r) => r.intervalStartUtcMs === selectedRowMs);
-      if (exact) return exact;
-    }
-    return ev.rows.find((r) => r.status !== 'MATCHED') || ev.rows[0] || null;
-  }, [ev.rows, selectedRowMs]);
-
-  const hasExplicitSegments = Boolean(
-    (record.input.authorizedSegments && record.input.authorizedSegments.length > 0) ||
-      (record.input.proposedSegments && record.input.proposedSegments.length > 0),
-  );
-
-  const handleCopyAuditSummary = async () => {
-    const revNo = latestRev?.revisionNumber || record.revisions.length || 1;
-    const summaryLines = [
-      `MeterTrace Verification Summary (Rev #${revNo})`,
-      `Review: ${record.jiraIssueKey || record.reviewId} | State: ${record.sourceState}`,
-      `Verdict: ${ev.status} | Policy: ${ev.policyVersion}`,
-      `Meter: ${record.input.nmiOrMeterId} (${record.input.oldRegisterId} -> ${record.input.newRegisterId})`,
-      `Authorized Cutover: ${record.input.authorizedCutoverIso || 'N/A'}`,
-      `Proposed Effective Time: ${record.input.proposedCutoverIso || 'N/A'}`,
-      `Total Ledger Delta: ${formatKwhFromWh(ev.totalEnergyDeltaWh)} (${formatWh(ev.totalAuthorizedWh)} across ${ev.totalIntervalCount} intervals)`,
-      `Energy on Wrong Register: ${formatKwhFromWh(ev.misassignedWh)} (${ev.misassignedIntervalCount} misassigned, ${ev.overlapCount} overlap, ${ev.gapCount} gap)`,
-      `Input Digest (SHA-256): ${ev.inputDigest}`,
-    ];
-    try {
-      await navigator.clipboard.writeText(summaryLines.join('\n'));
-      setCopiedSummary(true);
-      setTimeout(() => setCopiedSummary(false), 2000);
-    } catch {
-      // Clipboard API may be restricted inside sandboxed frames
-    }
-  };
-
-  const handleSubmitForm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const keepExplicitProposed =
-      hasExplicitSegments && proposedCutoverIso.trim() === (record.input.proposedCutoverIso || '').trim()
-        ? record.input.proposedSegments
-        : undefined;
-    const keepExplicitAuthorized =
-      hasExplicitSegments &&
-      authorizedCutoverIso.trim() === (record.input.authorizedCutoverIso || '').trim()
-        ? record.input.authorizedSegments
-        : undefined;
-
-    await onRecheck({
-      reviewId: record.reviewId,
-      nmiOrMeterId: nmiOrMeterId.trim(),
-      oldRegisterId: oldRegisterId.trim(),
-      newRegisterId: newRegisterId.trim(),
-      authorizedCutoverIso: authorizedCutoverIso.trim() || null,
-      proposedCutoverIso: proposedCutoverIso.trim() || null,
-      authorizedSegments: keepExplicitAuthorized,
-      proposedSegments: keepExplicitProposed,
-      intervals: record.input.intervals,
-    });
-  };
-
-  const handleApplyCsv = async () => {
-    const parsed = await parseCsvPreview(csvDraft);
-    if (!parsed.ok) {
-      setCsvErrors(parsed.errors);
-      return;
-    }
-    setCsvErrors([]);
-    await onRecheck({
-      reviewId: record.reviewId,
-      nmiOrMeterId: nmiOrMeterId.trim(),
-      oldRegisterId: oldRegisterId.trim(),
-      newRegisterId: newRegisterId.trim(),
-      authorizedCutoverIso: authorizedCutoverIso.trim() || null,
-      proposedCutoverIso: proposedCutoverIso.trim() || null,
-      intervals: parsed.intervals,
-    });
-    setActiveTab('intervals');
-  };
-
+  const preview = !!draft && ev.inputDigest !== r.latestEvaluation.inputDigest;
+  const gate = preview
+    ? computeReleaseGate({ status: ev.status, sourceState: 'SAMPLE_SANDBOX' })
+    : gateOf(r);
+  const basis = energyBasis(ev);
+  const a = Date.parse(input.authorizedCutoverIso || '');
+  const b = Date.parse(input.proposedCutoverIso || '');
+  const base = Date.parse(r.input.proposedCutoverIso || '');
+  const minutes = ev.coverage?.minutes || 5;
+  const step = minutes * 60000;
+  const midpoint = a + Math.round((base - a) / (step * 2)) * step;
+  const showMid =
+    Number.isFinite(midpoint) && midpoint !== a && midpoint !== base && !r.input.proposedSegments?.length;
+  const meter = input.nmiOrMeterId.split(' / ');
+  const revision = r.revisions[0]?.revisionNumber || 1;
+  const missingPreset =
+    sample &&
+    r.reviewId === 'SAMPLE-GAP-9120' &&
+    input.intervals === r.input.intervals &&
+    r.revisions.length === 1;
+  const issueLabel = r.jiraIssueKey || r.reviewId;
+  function tryAt(stamp: string) {
+    const next = { ...input, proposedCutoverIso: stamp, proposedSegments: undefined };
+    setDraft(next);
+    setCustom(false);
+    setConfirm(false);
+    setCustomError('');
+  }
+  const window = ev.coverage;
+  const issues = ev.findings.filter((f) => f.code !== 'REGISTER_MISASSIGNMENT');
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {(record.sourceState === 'STALE_SOURCE_UPDATED' || record.sourceState === 'SOURCE_DELETED') && (
-        <div className="banner banner-warn" role="alert">
-          <div className="banner-body">
-            <AlertTriangle size={18} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
-            <div>
-              <p className="banner-title">
-                {record.sourceState === 'SOURCE_DELETED'
-                  ? 'Linked Jira work order was deleted'
-                  : 'Stale verification: linked Jira issue changed since last run'}
-              </p>
-              <p className="banner-desc">
-                {record.staleReason ||
-                  'The source Jira issue has been updated after the last passing verification. Re-check against Jira before approving settlement.'}
-              </p>
-            </div>
-          </div>
-          {onRecheckAgainstJira && record.sourceState !== 'SOURCE_DELETED' && (
+    <article className="workbench">
+      <div className="row head title-row">
+        <div className="row identity">
+          {sample ? (
+            <span className="eyebrow">{issueLabel}</span>
+          ) : (
+            <button className="text-button" onClick={() => onTicket(issueLabel)}>
+              {issueLabel}
+              <ArrowUpRight />
+            </button>
+          )}
+          <span className="revision">Revision {revision}</span>
+          {!sample && <span className="revision">{r.jiraIssueStatus}</span>}
+        </div>
+        {sample ? (
+          <div className="row small-actions">
+            <button className="text-button" onClick={() => setEditor(!editor)} disabled={busy}>
+              <FileInput />
+              {editor ? 'Close editor' : 'Edit sample'}
+            </button>
             <button
-              type="button"
-              className="btn btn-sm"
-              onClick={onRecheckAgainstJira}
+              className="text-button"
               disabled={busy}
+              onClick={() => onReset(preset?.presetId || 'cutover-offset-6')}
             >
-              <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
+              <RotateCcw />
+              Reset
+            </button>
+          </div>
+        ) : (
+          <div className="row small-actions">
+            <button className={stale ? 'primary' : ''} disabled={busy} onClick={onRecheck}>
+              <History />
               Re-verify against Jira
             </button>
-          )}
-        </div>
-      )}
-
-      {actionNotice && (
-        <div
-          className={`banner ${
-            actionNotice.tone === 'pass'
-              ? 'banner-pass'
-              : actionNotice.tone === 'fail'
-                ? 'banner-fail'
-                : 'banner-warn'
-          }`}
-          role="status"
-        >
-          <div className="banner-body">
-            {actionNotice.tone === 'pass' ? (
-              <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
-            ) : actionNotice.tone === 'fail' ? (
-              <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
-            ) : (
-              <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
-            )}
-            <p className="banner-desc">{actionNotice.text}</p>
-          </div>
-        </div>
-      )}
-
-      <section className="verdict-strip" aria-label="Verification Verdict Summary">
-        <div className="verdict-header">
-          <div className="verdict-headline-group">
-            <ReviewStatusPill status={ev.status} />
-            <h2 className="verdict-headline">{ev.summaryHeadline}</h2>
-          </div>
-          <div className="top-badges">
-            {record.kind === 'SAMPLE_SANDBOX' ? (
-              <span className="pill pill-sample">Sample review (Installation sandbox)</span>
-            ) : (
-              <span className="pill pill-jira">
-                <Link2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                Linked to {record.jiraIssueKey}
-                {record.jiraIssueStatus ? ` · ${record.jiraIssueStatus}` : ''}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="metrics-grid">
-          <div className="metric-cell">
-            <span className="metric-label">Total ledger delta</span>
-            <span className="metric-value mono-data">{formatKwhFromWh(ev.totalEnergyDeltaWh)}</span>
-            <span className="metric-note mono-data">
-              {formatWh(ev.totalAuthorizedWh)} across {ev.totalIntervalCount} intervals
-            </span>
-          </div>
-
-          <div className="metric-cell">
-            <span className="metric-label">Energy on wrong register</span>
-            <span
-              className={`metric-value mono-data ${
-                ev.misassignedWh > 0 ? 'metric-value-fail' : ev.status === 'PASSED' ? 'metric-value-pass' : ''
-              }`}
+            <button
+              className="icon-button"
+              aria-label="Post saved evidence to Jira"
+              title="Post saved evidence"
+              onClick={() => setConfirm(!confirm)}
+              disabled={busy || stale || preview}
             >
-              {formatKwhFromWh(ev.misassignedWh)}
-            </span>
-            <span className="metric-note tabular">
-              {ev.misassignedIntervalCount} misassigned · {ev.overlapCount} overlap · {ev.gapCount} gap
-            </span>
+              <MessageSquare />
+            </button>
           </div>
-
-          <div className="metric-cell">
-            <span className="metric-label">Changed since previous run</span>
-            <span className="metric-value mono-data">{ev.changedIntervalCount}</span>
-            <span className="metric-note">
-              {record.revisions.length > 1
-                ? `Compared vs. Rev #${(latestRev?.revisionNumber || 2) - 1}`
-                : 'Initial baseline revision'}
-            </span>
-          </div>
-
-          <div className="metric-cell">
-            <span className="metric-label">Audit revision & digest</span>
-            <span className="metric-value mono-data">
-              Rev #{latestRev?.revisionNumber || 1}
-            </span>
-            <span className="metric-note mono-data" title={ev.inputDigest}>
-              sha256:{ev.inputDigest.slice(0, 12)}
-            </span>
+        )}
+      </div>
+      {!sample && <h2 className="issue-title">{r.jiraIssueSummary}</h2>}
+      {confirm && !preview && !stale && (
+        <div className="notice">
+          <p>
+            Post revision {revision} as a Jira comment on {issueLabel}? People who can read the comment
+            will see the meter ID, timestamps and findings.
+          </p>
+          <div className="row">
+            <button
+              disabled={busy}
+              className="primary"
+              onClick={() => {
+                setConfirm(false);
+                onComment();
+              }}
+            >
+              Post evidence
+            </button>
+            <button onClick={() => setConfirm(false)}>Cancel</button>
           </div>
         </div>
-      </section>
-
-      {record.kind === 'JIRA_ISSUE' && (
-        <section
-          className={`gate-bar gate-bar-${releaseGate.toLowerCase()}`}
-          aria-label="Settlement Release Gate"
-        >
-          <div className="gate-bar-main">
-            <span className="gate-bar-label">Settlement release gate</span>
-            <span className="gate-bar-value">{releaseGate}</span>
-            <span className="gate-bar-desc">{describeReleaseGate(releaseGate, ev.status)}</span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void openJiraSearch(RELEASE_GATE_JQL[releaseGate])}
-            title={RELEASE_GATE_JQL[releaseGate]}
-          >
-            <Search size={13} strokeWidth={1.75} aria-hidden="true" />
-            All {releaseGate.toLowerCase()} work orders (JQL)
+      )}
+      {r.indexWarning && (
+        <p role="alert" className="notice caution">
+          {r.indexWarning}
+        </p>
+      )}
+      {stale && (
+        <div className="notice caution">
+          <b>Stale verification · release on hold</b>
+          <p>
+            {r.staleReason || 'The work order has changed.'} The figures below use the prior snapshot.
+            Re-verify against Jira.
+          </p>
+        </div>
+      )}
+      {editor && sample && (
+        <SandboxEditor
+          input={input}
+          onPreview={(i) => {
+            setDraft(i);
+            setEditor(false);
+          }}
+          close={() => setEditor(false)}
+        />
+      )}
+      {preview && (
+        <div className="preview-hint row">
+          <FlaskConical />
+          <span>
+            <b>What-if preview</b> · Saved {sample ? 'sample' : 'Jira gate'} remains{' '}
+            {gateOf(r).toLowerCase()}.
+          </span>
+          <button className="text-button" onClick={() => setDraft(null)}>
+            <Undo2 />
+            Discard
           </button>
-        </section>
-      )}
-
-      <section className="panel" aria-label="Cutover Parameters">
-        <div className="panel-header">
-          <div>
-            <h3 className="panel-title">Work-order cutover vs. proposed register effective time</h3>
-            <span className="field-hint">
-              Half-open windows [start, end): readings at or after the cutover instant belong to the new register.
-            </span>
-          </div>
-          {record.jiraIssueSummary && (
-            <span className="field-hint">{record.jiraIssueSummary}</span>
-          )}
         </div>
-
-        <form onSubmit={handleSubmitForm}>
-          {hasExplicitSegments && record.input.proposedSegments && (
-            <div className="banner banner-warn" style={{ marginBottom: 12 }}>
-              <div className="banner-body">
-                <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" style={{ marginTop: 2 }} />
-                <div>
-                  <p className="banner-title">Explicit multi-segment register schedule active</p>
-                  <p className="banner-desc mono-data">
-                    {record.input.proposedSegments
-                      .map(
-                        (s) =>
-                          `${s.registerId}: [${s.startIso || '-infinity'}, ${s.endIso || '+infinity'})`,
-                      )
-                      .join('  |  ')}
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-          <div className={`form-grid ${compact ? 'form-grid-compact' : ''}`}>
-            <div className="field">
-              <label className="field-label" htmlFor="mt-nmi">
-                Meter / NMI identifier
-              </label>
-              <input
-                id="mt-nmi"
-                className="input mono-data"
-                value={nmiOrMeterId}
-                onChange={(e) => setNmiOrMeterId(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="mt-old-reg">
-                Authorized outgoing register
-              </label>
-              <input
-                id="mt-old-reg"
-                className="input mono-data"
-                value={oldRegisterId}
-                onChange={(e) => setOldRegisterId(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="mt-new-reg">
-                Authorized incoming register
-              </label>
-              <input
-                id="mt-new-reg"
-                className="input mono-data"
-                value={newRegisterId}
-                onChange={(e) => setNewRegisterId(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="mt-auth-cutover">
-                Work-order cutover (ISO-8601 + offset)
-              </label>
-              <input
-                id="mt-auth-cutover"
-                className="input mono-data"
-                value={authorizedCutoverIso}
-                onChange={(e) => setAuthorizedCutoverIso(e.target.value)}
-                placeholder="2026-12-10T10:00:00Z"
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="mt-prop-cutover">
-                Proposed mapping effective time
-              </label>
-              <input
-                id="mt-prop-cutover"
-                className="input mono-data"
-                value={proposedCutoverIso}
-                onChange={(e) => setProposedCutoverIso(e.target.value)}
-                placeholder="2026-12-10T10:15:00Z"
-              />
-              {record.kind === 'SAMPLE_SANDBOX' && (
-                <span className="field-hint">
-                  Inspect step changes with 2026-12-10T10:15:00Z or 2026-12-10T10:00:00Z.
-                </span>
-              )}
-            </div>
-
-            <div className="field" style={{ justifyContent: 'flex-end' }}>
-              <span className="field-label">Policy engine</span>
-              <span className="input mono-data" style={{ background: 'var(--bg-subtle)' }}>
-                {ev.policyVersion}
-              </span>
-            </div>
+      )}
+      <section className="outcome" aria-label="Review decision" aria-live="polite">
+        <div className="headline">
+          <div className="row status-line">
+            <StatusPill gate={gate} preview={preview} />
+            <span>
+              {stale && !preview ? 'Previous result · ' : ''}
+              {verdict(ev.status)}
+            </span>
+            {basis === 'PARTIAL' && <strong>Partial data</strong>}
           </div>
-
-          <div className="actions-row">
-            <div className="actions-group">
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
-                {busy ? 'Replaying…' : 'Recheck'}
-              </button>
-
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void handleCopyAuditSummary()}
-              >
-                <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
-                {copiedSummary ? 'Copied summary' : 'Copy audit summary'}
-              </button>
-
-              {onResetSample && record.kind === 'SAMPLE_SANDBOX' && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={onResetSample}
-                  disabled={busy}
-                >
-                  <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
-                  Reset sample
-                </button>
-              )}
-
-              {onPostJiraComment && record.kind === 'JIRA_ISSUE' && (
-                <button
-                  type="button"
-                  className="btn btn-navy"
-                  onClick={onPostJiraComment}
-                  disabled={
-                    busy ||
-                    record.sourceState === 'STALE_SOURCE_UPDATED' ||
-                    record.sourceState === 'SOURCE_DELETED'
-                  }
-                  title={
-                    record.sourceState === 'STALE_SOURCE_UPDATED' || record.sourceState === 'SOURCE_DELETED'
-                      ? 'Re-verify against Jira before posting a verification note.'
-                      : undefined
-                  }
-                >
-                  <MessageSquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
-                  Post verification note to Jira issue
-                </button>
-              )}
-            </div>
-
-            {record.lastCommentAtIso && (
-              <span className="field-hint mono-data">
-                Last Jira note: {record.lastCommentAtIso}
-              </span>
-            )}
-          </div>
-        </form>
+          <h1>{title(ev)}</h1>
+          <p>{diagnosis(ev)}</p>
+        </div>
+        <div className="balance">
+          <span>
+            {basis === 'UNKNOWN'
+              ? 'Energy at risk'
+              : basis === 'PARTIAL'
+                ? 'Observed difference'
+                : 'Total difference'}
+          </span>
+          <b className="mono">{basis === 'UNKNOWN' ? 'Unknown' : kwh(ev.totalEnergyDeltaWh)}</b>
+          <small>
+            {basis === 'UNKNOWN'
+              ? 'Incomplete evidence'
+              : ev.totalEnergyDeltaWh === 0
+                ? kwh(ev.totalAuthorizedWh) + ' on each side'
+                : 'Review register totals'}
+          </small>
+        </div>
       </section>
-
-      {dependencyContext && (
-        <section className="panel" aria-label="Linked Jira Context">
-          <div className="panel-header" style={{ marginBottom: dependencyContext.dependencies.length ? 10 : 0 }}>
-            <div>
-              <h3 className="panel-title">Linked Jira work-order context</h3>
-              <span className="field-hint">{dependencyContext.note}</span>
-            </div>
-            <span
-              className={`pill ${
-                dependencyContext.availability === 'VERIFIED' ? 'pill-pass' : 'pill-warn'
-              }`}
-            >
-              {dependencyContext.availability === 'VERIFIED'
-                ? 'Links visible'
-                : dependencyContext.availability === 'PARTIAL_PERMISSION_FILTERED'
-                  ? 'Permission-filtered / Partial'
-                  : 'Unavailable'}
-            </span>
-          </div>
-          {dependencyContext.dependencies.length > 0 && (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Issue</th>
-                    <th>Relationship</th>
-                    <th>Status</th>
-                    <th>Summary</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {dependencyContext.dependencies.map((dep) => (
-                    <tr key={`${dep.issueKey}-${dep.relationship}`}>
-                      <td className="mono-data">{dep.issueKey}</td>
-                      <td>{dep.relationship}</td>
-                      <td>{dep.statusName}</td>
-                      <td>{dep.summary}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+      <div className="row metadata">
+        <strong>{meter.at(-1) || 'Meter ID missing'}</strong>
+        {meter.length > 1 && <span>{meter[0]}</span>}
+        <span>
+          {date(
+            input.expectedWindow?.startIso ||
+              input.intervals[0]?.intervalStartIso ||
+              input.authorizedCutoverIso,
+            zone,
           )}
-        </section>
-      )}
-
-      <section className="panel" aria-label="Interval Evidence Details">
-        <div className="tabs-bar">
-          <div className="tabs-list" role="tablist">
+        </span>
+        <span>
+          {window?.basis === 'declared' && window.expected && window.missing !== null
+            ? window.present + '/' + window.expected
+            : ev.totalIntervalCount}{' '}
+          readings{window?.basis === 'observed' ? ' · observed span' : ''}
+        </span>
+        {input.channel && (
+          <span>
+            NEM12 · {input.channel.suffix} · quality {input.channel.quality}
+          </span>
+        )}
+      </div>
+      <ReplayTimeline key={ev.inputDigest} input={input} result={ev} />
+      <section className="whatif" aria-label="What-if simulation">
+        <div className="row controls">
+          <span className="try-label">
+            <CalendarClock /> Try a cutover
+          </span>
+          <div className="row stepper">
             <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'intervals'}
-              className={`tab-btn ${activeTab === 'intervals' ? 'active' : ''}`}
-              onClick={() => setActiveTab('intervals')}
+              aria-label={'Move ' + minutes + ' minutes earlier'}
+              disabled={!Number.isFinite(b) || busy}
+              onClick={() => tryAt(zoned(b - step, zone))}
             >
-              <Clock size={14} strokeWidth={1.75} aria-hidden="true" />
-              Interval comparison ({ev.rows.length})
+              <ChevronLeft />
             </button>
             <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'registers'}
-              className={`tab-btn ${activeTab === 'registers' ? 'active' : ''}`}
-              onClick={() => setActiveTab('registers')}
+              className="mono clock"
+              onClick={() => setCustom(!custom)}
+              aria-expanded={custom}
+              aria-label="Enter a proposed timestamp"
             >
-              <GitCompare size={14} strokeWidth={1.75} aria-hidden="true" />
-              Register totals & findings ({ev.findings.length})
+              {time(b, zone)}
             </button>
             <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'history'}
-              className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`}
-              onClick={() => setActiveTab('history')}
+              aria-label={'Move ' + minutes + ' minutes later'}
+              disabled={!Number.isFinite(b) || busy}
+              onClick={() => tryAt(zoned(b + step, zone))}
             >
-              <History size={14} strokeWidth={1.75} aria-hidden="true" />
-              Revision history ({record.revisions.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'csv'}
-              className={`tab-btn ${activeTab === 'csv' ? 'active' : ''}`}
-              onClick={() => setActiveTab('csv')}
-            >
-              <FileSpreadsheet size={14} strokeWidth={1.75} aria-hidden="true" />
-              Intervals CSV
+              <ChevronRight />
             </button>
           </div>
+          {showMid && (
+            <button
+              className="choice"
+              aria-pressed={midpoint === b}
+              onClick={() => tryAt(zoned(midpoint, zone))}
+            >
+              {time(midpoint, zone)}
+            </button>
+          )}
+          {Number.isFinite(a) && (
+            <button
+              className="choice"
+              aria-pressed={b === a && !input.proposedSegments?.length}
+              onClick={() => tryAt(input.authorizedCutoverIso!)}
+            >
+              Match {time(a, zone)}
+            </button>
+          )}
+          {missingPreset && !!window?.missing && (
+            <button
+              className="choice"
+              onClick={() => {
+                const full = SAMPLE_PRESETS.find((p) => p.presetId === 'field-ticket')!;
+                setDraft({ ...input, intervals: full.input.intervals });
+              }}
+            >
+              Restore 4 readings
+            </button>
+          )}
+          {preview && sample && (
+            <button className="primary" disabled={busy} onClick={() => onSave(input)}>
+              <Check />
+              Save sample revision
+            </button>
+          )}
         </div>
-
-        {activeTab === 'intervals' && (
-          <div>
-            <div className="table-toolbar">
-              <div className="filter-group">
-                <button
-                  type="button"
-                  className={`filter-pill ${intervalFilter === 'ALL' ? 'active' : ''}`}
-                  onClick={() => setIntervalFilter('ALL')}
-                >
-                  All ({ev.rows.length})
-                </button>
-                <button
-                  type="button"
-                  className={`filter-pill ${intervalFilter === 'EXCEPTIONS' ? 'active' : ''}`}
-                  onClick={() => setIntervalFilter('EXCEPTIONS')}
-                >
-                  Exceptions only ({exceptionCount})
-                </button>
-                <button
-                  type="button"
-                  className={`filter-pill ${intervalFilter === 'CHANGED' ? 'active' : ''}`}
-                  onClick={() => setIntervalFilter('CHANGED')}
-                >
-                  Changed this run ({changedCount})
-                </button>
-              </div>
-
-              <div style={{ position: 'relative', minWidth: 220 }}>
-                <Search
-                  size={14}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  style={{ position: 'absolute', left: 10, top: 10, color: '#475569' }}
-                />
-                <input
-                  type="search"
-                  className="input"
-                  style={{ paddingLeft: 30 }}
-                  placeholder="Filter timestamp or register…"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  aria-label="Filter intervals"
-                />
-              </div>
-            </div>
-
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Interval start (UTC)</th>
-                    <th>Energy</th>
-                    <th>Authorized</th>
-                    <th>Proposed</th>
-                    <th>Status</th>
-                    <th>Since prev run</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} style={{ textAlign: 'center', padding: 20, color: 'var(--text-secondary)' }}>
-                        No intervals match the active filter.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredRows.map((row) => {
-                      const isSelected = selectedRow?.intervalStartUtcMs === row.intervalStartUtcMs;
-                      const isBad = row.status !== 'MATCHED';
-                      return (
-                        <tr
-                          key={`${row.intervalStartUtcMs}-${row.intervalStartIso}`}
-                          className={`${isBad ? 'row-misassigned' : ''} ${isSelected ? 'row-selected' : ''}`}
-                          onClick={() => setSelectedRowMs(row.intervalStartUtcMs)}
-                        >
-                          <td className="mono-data">
-                            <div>{row.intervalStartUtcIso.replace('.000Z', 'Z')}</div>
-                            {row.intervalStartIso !== row.intervalStartUtcIso.replace('.000Z', 'Z') && (
-                              <div className="field-hint mono-data">{row.intervalStartIso}</div>
-                            )}
-                          </td>
-                          <td className="mono-data">
-                            {formatWh(row.wh)} ({formatKwhFromWh(row.wh)})
-                          </td>
-                          <td className="mono-data">{row.authorizedRegisterId || '—'}</td>
-                          <td className="mono-data">{row.proposedRegisterId || '—'}</td>
-                          <td>
-                            <RowStatusPill status={row.status} />
-                          </td>
-                          <td>
-                            <RowChangePill change={row.changeSincePreviousRun} />
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {selectedRow && (
-              <div className="inspector-box" aria-label="Selected Interval Boundary Proof">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <strong style={{ fontSize: 13 }}>
-                    Interval boundary inspection · <span className="mono-data">{selectedRow.intervalStartUtcIso}</span>
-                  </strong>
-                  <RowStatusPill status={selectedRow.status} />
-                </div>
-                <div className="inspector-grid">
-                  <div>
-                    <div className="metric-label">Raw input timestamp</div>
-                    <div className="mono-data" style={{ fontSize: 13 }}>{selectedRow.intervalStartIso}</div>
-                  </div>
-                  <div>
-                    <div className="metric-label">Interval duration / energy</div>
-                    <div className="mono-data" style={{ fontSize: 13 }}>
-                      {selectedRow.durationMinutes} min · {formatWh(selectedRow.wh)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="metric-label">Authorized vs. proposed</div>
-                    <div className="mono-data" style={{ fontSize: 13 }}>
-                      {selectedRow.authorizedRegisterId || 'None'} vs. {selectedRow.proposedRegisterId || 'None'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="metric-label">Previous run register</div>
-                    <div className="mono-data" style={{ fontSize: 13 }}>
-                      {selectedRow.previousProposedRegisterId || 'No prior run'} ({selectedRow.changeSincePreviousRun})
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'registers' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 12 }}>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Register ID</th>
-                    <th>Authorized intervals</th>
-                    <th>Authorized total</th>
-                    <th>Proposed intervals</th>
-                    <th>Proposed total</th>
-                    <th>Register delta</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ev.registerSummaries.map((reg) => (
-                    <tr key={reg.registerId}>
-                      <td className="mono-data" style={{ fontWeight: 600 }}>{reg.registerId}</td>
-                      <td className="mono-data">{reg.authorizedIntervalCount}</td>
-                      <td className="mono-data">{formatKwhFromWh(reg.authorizedWh)} ({formatWh(reg.authorizedWh)})</td>
-                      <td className="mono-data">{reg.proposedIntervalCount}</td>
-                      <td className="mono-data">{formatKwhFromWh(reg.proposedWh)} ({formatWh(reg.proposedWh)})</td>
-                      <td
-                        className="mono-data"
-                        style={{
-                          fontWeight: 600,
-                          color: reg.deltaWh === 0 ? 'var(--status-pass-fg)' : 'var(--status-fail-fg)',
-                        }}
-                      >
-                        {reg.deltaWh > 0 ? '+' : ''}
-                        {formatKwhFromWh(reg.deltaWh)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: 14 }}>Findings ({ev.findings.length})</h4>
-              {ev.findings.length === 0 ? (
-                <p className="field-hint">No findings detected. All interval readings match authorized registers.</p>
-              ) : (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Code</th>
-                        <th>Severity</th>
-                        <th>Interval</th>
-                        <th>Message</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ev.findings.map((f, idx) => (
-                        <tr key={`${f.code}-${idx}`}>
-                          <td className="mono-data">{f.code}</td>
-                          <td>{f.severity}</td>
-                          <td className="mono-data">{f.intervalStartIso || '—'}</td>
-                          <td>{f.message}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'history' && (
-          <div style={{ paddingTop: 12 }}>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Rev</th>
-                    <th>Evaluated at (UTC)</th>
-                    <th>Status</th>
-                    <th>Proposed cutover</th>
-                    <th>Misassigned</th>
-                    <th>Changed rows</th>
-                    <th>Jira inputs re-read</th>
-                    <th>Input digest</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {record.revisions.map((rev) => (
-                    <tr key={rev.revisionNumber}>
-                      <td className="mono-data" style={{ fontWeight: 600 }}>#{rev.revisionNumber}</td>
-                      <td className="mono-data">{rev.evaluatedAtIso}</td>
-                      <td>
-                        <ReviewStatusPill status={rev.status} />
-                      </td>
-                      <td className="mono-data">{rev.proposedCutoverIso || '—'}</td>
-                      <td className="mono-data">
-                        {rev.misassignedIntervalCount} ({formatKwhFromWh(rev.misassignedWh)})
-                      </td>
-                      <td className="mono-data">{rev.changedIntervalCount}</td>
-                      <td>
-                        {rev.inputChangesFromJira && rev.inputChangesFromJira.length > 0 ? (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            {rev.inputChangesFromJira.map((chg, idx) => (
-                              <span
-                                key={`${chg.field}-${idx}`}
-                                className="mono-data"
-                                style={{ fontSize: 12 }}
-                                title={chg.evidence}
-                              >
-                                {chg.label}: {chg.from} → {chg.to}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="field-hint">—</span>
-                        )}
-                      </td>
-                      <td className="mono-data" title={rev.inputDigest}>
-                        {rev.inputDigest.slice(0, 12)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'csv' && (
-          <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <label className="field-label" htmlFor="mt-csv-editor">
-              Interval series CSV (columns: interval_start,wh,duration_minutes)
+        {custom && (
+          <form
+            className="row custom-time"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = String(new FormData(e.currentTarget).get('time') || '');
+              const parsed = parseStrictIsoWithOffset(text);
+              if (!parsed.ok) {
+                setCustomError(parsed.reason);
+                return;
+              }
+              tryAt(parsed.rawTrimmed);
+            }}
+          >
+            <label>
+              Proposed ISO timestamp
+              <input
+                type="text"
+                name="time"
+                maxLength={36}
+                defaultValue={input.proposedCutoverIso || ''}
+              />
             </label>
-            <textarea
-              id="mt-csv-editor"
-              className="textarea mono-data"
-              rows={11}
-              value={csvDraft}
-              onChange={(e) => setCsvDraft(e.target.value)}
-            />
-            {csvErrors.length > 0 && (
-              <div className="banner banner-fail" role="alert">
-                <div className="banner-body">
-                  <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <div>
-                    <p className="banner-title">CSV validation errors</p>
-                    {csvErrors.map((err) => (
-                      <p key={err} className="banner-desc">{err}</p>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-            <div className="actions-group">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleApplyCsv}
-                disabled={busy}
-              >
-                Apply CSV &amp; Recheck
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setCsvDraft(formatIntervalsAsCsv(record.input.intervals));
-                  setCsvErrors([]);
-                }}
-              >
-                Revert edits
-              </button>
-            </div>
-          </div>
+            <button>Preview</button>
+            {customError && <span role="alert">{customError}</span>}
+          </form>
+        )}
+        {preview ? (
+          <small className="trial-result">
+            <strong>
+              Preview · {title(ev)}
+              {basis === 'PARTIAL' ? ' · Partial data' : ''}
+            </strong>
+            {sample
+              ? 'Save to compare revisions.'
+              : 'Jira stays ' + gateOf(r).toLowerCase() + '. Edit the work order and re-verify.'}
+          </small>
+        ) : (
+          <small>
+            Step by {minutes} minutes or select the time to enter an ISO timestamp. Displayed in{' '}
+            {zoneLabel(zone)}.
+          </small>
         )}
       </section>
-    </div>
+      {issues.length > 0 && (
+        <div className="checks">
+          {issues.slice(0, 3).map((f, i) => (
+            <p key={i}>
+              <TriangleAlert />
+              {f.code === 'INCOMPLETE_READ_WINDOW' && window?.gaps.length
+                ? 'Request ' +
+                  window.gaps
+                    .slice(0, 3)
+                    .map((g) => time(g.start, zone) + '–' + time(g.end, zone))
+                    .join(', ') +
+                  ' ' +
+                  zoneLabel(zone) +
+                  (window.gaps.length > 3
+                    ? ' and the remaining missing slots.'
+                    : '. The end time is exclusive.')
+                : f.message}
+            </p>
+          ))}
+          {issues.length > 3 && (
+            <small>{issues.length - 3} additional findings. Inspect the interval table below.</small>
+          )}
+        </div>
+      )}
+      {r.revisions[0]?.inputChangesFromJira?.map((change) => (
+        <div className="change" key={change.field}>
+          <b>{change.label}</b>
+          <div className="row">
+            {change.from}
+            <ArrowRight />
+            {change.to}
+          </div>
+        </div>
+      ))}
+      {!sample && r.sourceFile && (
+        <p className="file-ref">
+          <ClipboardCheck />
+          {r.sourceFile} · saved {date(r.updatedAtIso)} at {time(r.updatedAtIso)} UTC
+        </p>
+      )}
+      <Evidence record={r} result={ev} input={input} deps={deps} preview={preview} />
+      <footer className="row head review-footer">
+        <div>
+          <b>{preview ? 'Saved evidence · revision ' + revision : energyNote(ev)}</b>
+          <small>
+            {preview
+              ? sample
+                ? 'Discard or save this preview to return to saved evidence.'
+                : 'Discard the preview to return to the saved evidence.'
+              : 'Input SHA-256 · ' + ev.inputDigest.slice(0, 16) + '…'}
+          </small>
+        </div>
+        {!preview && <CopyEvidence record={r} />}
+      </footer>
+      {sample && r.reviewId === 'SAMPLE-STEEL' && (
+        <p className="attribution">
+          Example energy adapted from V E, S., Shin, C., &amp; Cho, Y. (2021), Steel Industry Energy
+          Consumption, UCI, doi:10.24432/C52G8C, CC BY 4.0. Timestamps, NMI, quality labels and faults are
+          simulated.
+        </p>
+      )}
+    </article>
   );
-};
+}

@@ -20,6 +20,7 @@ export interface InputChange {
     | 'newRegisterId'
     | 'authorizedCutoverIso'
     | 'proposedCutoverIso'
+    | 'expectedWindow'
     | 'intervals';
   label: string;
   from: string;
@@ -37,7 +38,7 @@ export interface ReverifyMerge {
   csvErrors: string[];
 }
 
-const TEXT_FIELDS: Array<[Exclude<InputChange['field'], 'intervals'>, string]> = [
+const TEXT_FIELDS: Array<[Exclude<InputChange['field'], 'intervals' | 'expectedWindow'>, string]> = [
   ['nmiOrMeterId', 'Meter / NMI identifier'],
   ['oldRegisterId', 'Outgoing register'],
   ['newRegisterId', 'Incoming register'],
@@ -94,10 +95,30 @@ export function mergeWorkOrderIntoInput(
     }
   }
 
+  const describeWindow = (w?: MeterEvaluationInput['expectedWindow']) =>
+    w ? w.startIso + ' to ' + w.endIso + ' every ' + w.minutes + ' min' : 'Observed span';
+  if (saved.expectedWindow && !extraction.expectedWindow) {
+    missingFromWorkOrder.push('Expected window');
+  } else if (describeWindow(extraction.expectedWindow) !== describeWindow(saved.expectedWindow)) {
+    changes.push({
+      field: 'expectedWindow',
+      label: 'Expected window',
+      source: 'description',
+      from: describeWindow(saved.expectedWindow),
+      to: describeWindow(extraction.expectedWindow),
+      evidence: extraction.windowEvidence || 'Work order',
+    });
+    next.expectedWindow = extraction.expectedWindow;
+  }
+
   if (extraction.intervalsCsv) {
     const parsed = parseIntervalCsv(extraction.intervalsCsv.csvText);
     if (parsed.ok) {
-      if (!intervalsEqual(parsed.intervals, saved.intervals)) {
+      if (
+        !intervalsEqual(parsed.intervals, saved.intervals) ||
+        JSON.stringify(parsed.channel) !== JSON.stringify(saved.channel)
+      ) {
+        next.channel = parsed.channel;
         changes.push({
           field: 'intervals',
           label: 'Interval readings',

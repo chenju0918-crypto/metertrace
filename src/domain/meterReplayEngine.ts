@@ -1,11 +1,21 @@
+import { parseStrictIsoWithOffset } from './timestamp';
+export { parseStrictIsoWithOffset } from './timestamp';
 import { sha256Hex } from './hash';
 
-export const POLICY_VERSION = 'metertrace-policy-v2';
+import { assessWindow, ExpectedWindow, WindowEvidence, MAX_READS } from './readWindow';
+import type { ChannelEvidence } from './nem12';
+
+export const POLICY_VERSION = 'metertrace-policy-v3';
 
 export type ReviewStatus = 'PASSED' | 'FAILED' | 'INSUFFICIENT_EVIDENCE';
 
 export type FindingCode =
+  | 'SPLIT_INTERVAL'
   | 'INCOMPLETE_READ_WINDOW'
+  | 'MISSING_METER_ID'
+  | 'IDENTICAL_REGISTERS'
+  | 'UNSAFE_ENERGY_TOTAL'
+  | 'INVALID_CHANNEL'
   | 'REGISTER_MISASSIGNMENT'
   | 'OVERLAPPING_MAPPING'
   | 'COVERAGE_GAP'
@@ -23,6 +33,7 @@ export type RowChangeStatus =
   | 'UNCHANGED'
   | 'RESOLVED_MISMATCH'
   | 'NEW_MISMATCH'
+  | 'READING_CHANGED'
   | 'ASSIGNMENT_CHANGED'
   | 'NEW_INTERVAL';
 
@@ -52,6 +63,8 @@ export interface MeterEvaluationInput {
   authorizedSegments?: RegisterMappingSegment[];
   proposedSegments?: RegisterMappingSegment[];
   intervals: IntervalReadingInput[];
+  expectedWindow?: ExpectedWindow;
+  channel?: ChannelEvidence;
 }
 
 export interface IntervalComparisonRow {
@@ -105,6 +118,8 @@ export interface MeterEvaluationResult {
   findings: EvaluationFinding[];
   rows: IntervalComparisonRow[];
   summaryHeadline: string;
+  coverage?: WindowEvidence;
+  removedIntervalCount?: number;
 }
 
 interface NormalizedSegment {
@@ -112,86 +127,6 @@ interface NormalizedSegment {
   registerId: string;
   startMs: number;
   endMs: number;
-}
-
-const ISO_WITH_OFFSET_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/;
-
-export function parseStrictIsoWithOffset(
-  raw: string | null | undefined,
-): { ok: true; utcMs: number; utcIso: string; rawTrimmed: string } | { ok: false; code: 'MISSING_TIMEZONE_OFFSET' | 'INVALID_TIMESTAMP'; reason: string } {
-  if (!raw || typeof raw !== 'string' || !raw.trim()) {
-    return { ok: false, code: 'INVALID_TIMESTAMP', reason: 'Timestamp is empty.' };
-  }
-  const trimmed = raw.trim();
-  const match = ISO_WITH_OFFSET_RE.exec(trimmed);
-  if (!match) {
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed) && !/(Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
-      return {
-        ok: false,
-        code: 'MISSING_TIMEZONE_OFFSET',
-        reason: `Timestamp "${trimmed}" must include an explicit UTC offset (Z or ±HH:MM).`,
-      };
-    }
-    return {
-      ok: false,
-      code: 'INVALID_TIMESTAMP',
-      reason: `Timestamp "${trimmed}" is not a valid ISO-8601 date-time with explicit offset.`,
-    };
-  }
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = match[6] ? Number(match[6]) : 0;
-  const tz = match[8];
-
-  // Validate calendar bounds (rejects 2026-02-30 etc.)
-  const probe = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  if (
-    probe.getUTCFullYear() !== year ||
-    probe.getUTCMonth() !== month - 1 ||
-    probe.getUTCDate() !== day ||
-    probe.getUTCHours() !== hour ||
-    probe.getUTCMinutes() !== minute ||
-    probe.getUTCSeconds() !== second
-  ) {
-    return {
-      ok: false,
-      code: 'INVALID_TIMESTAMP',
-      reason: `Timestamp "${trimmed}" contains an out-of-range calendar or clock component.`,
-    };
-  }
-
-  if (tz !== 'Z') {
-    const tzHours = Number(tz.slice(1, 3));
-    const tzMins = Number(tz.slice(4, 6));
-    if (tzHours > 14 || tzMins > 59 || (tzHours === 14 && tzMins > 0)) {
-      return {
-        ok: false,
-        code: 'INVALID_TIMESTAMP',
-        reason: `Timestamp "${trimmed}" has an invalid timezone offset "${tz}".`,
-      };
-    }
-  }
-
-  const utcMs = Date.parse(trimmed);
-  if (!Number.isFinite(utcMs)) {
-    return {
-      ok: false,
-      code: 'INVALID_TIMESTAMP',
-      reason: `Timestamp "${trimmed}" could not be parsed.`,
-    };
-  }
-
-  return {
-    ok: true,
-    utcMs,
-    utcIso: new Date(utcMs).toISOString(),
-    rawTrimmed: trimmed,
-  };
 }
 
 export function formatKwhFromWh(wh: number): string {
@@ -303,6 +238,30 @@ export function evaluateMeterChange(
   const oldReg = input.oldRegisterId?.trim() || '';
   const newReg = input.newRegisterId?.trim() || '';
 
+  if (!input.nmiOrMeterId?.trim()) {
+    findings.push({
+      code: 'MISSING_METER_ID',
+      severity: 'INSUFFICIENT_EVIDENCE',
+      message: 'Identify the meter or NMI in the work order.',
+    });
+  }
+  if (oldReg && oldReg.toUpperCase() === newReg.toUpperCase()) {
+    findings.push({
+      code: 'IDENTICAL_REGISTERS',
+      severity: 'INSUFFICIENT_EVIDENCE',
+      message: 'Provide distinct outgoing and incoming register identities.',
+    });
+  }
+  if (input.channel) {
+    const nmi = /\bNMI[\s:#-]*([A-Z0-9]{10})\b/i.exec(input.nmiOrMeterId || '')?.[1]?.toUpperCase();
+    if (!nmi || nmi !== input.channel.nmi || input.channel.quality !== 'A') {
+      findings.push({
+        code: 'INVALID_CHANNEL',
+        severity: 'INSUFFICIENT_EVIDENCE',
+        message: 'Confirm the same ten-character NMI on the work order and the actual-read NEM12 file.',
+      });
+    }
+  }
   let authorizedSegments: NormalizedSegment[] = [];
   let proposedSegments: NormalizedSegment[] = [];
 
@@ -365,7 +324,15 @@ export function evaluateMeterChange(
     inputIndex: number;
   }> = [];
 
-  for (let i = 0; i < (input.intervals || []).length; i += 1) {
+  if (input.intervals?.length > MAX_READS) {
+    findings.push({
+      code: 'INCOMPLETE_READ_WINDOW',
+      severity: 'INSUFFICIENT_EVIDENCE',
+      message: 'Limit the cutover export to ' + MAX_READS + ' readings.',
+    });
+  }
+  let energySum = 0;
+  for (let i = 0; i < Math.min(input.intervals?.length || 0, MAX_READS); i += 1) {
     const item = input.intervals[i];
     const parsedTs = parseStrictIsoWithOffset(item.intervalStartIso);
     if (!parsedTs.ok) {
@@ -388,6 +355,15 @@ export function evaluateMeterChange(
       continue;
     }
 
+    if (!Number.isSafeInteger(energySum + item.wh)) {
+      findings.push({
+        code: 'UNSAFE_ENERGY_TOTAL',
+        severity: 'INSUFFICIENT_EVIDENCE',
+        message: 'The total is outside the exact integer Wh range. Check values and units.',
+      });
+      break;
+    }
+    energySum += item.wh;
     parsedIntervals.push({
       rawIso: parsedTs.rawTrimmed,
       utcMs: parsedTs.utcMs,
@@ -439,6 +415,7 @@ export function evaluateMeterChange(
   let duplicateCount = 0;
   let changedIntervalCount = 0;
 
+  const boundaries = [...authorizedSegments, ...proposedSegments].flatMap((s) => [s.startMs, s.endMs]);
   const canEvaluateSchedules = authorizedSegments.length > 0 && proposedSegments.length > 0;
 
   for (const interval of parsedIntervals) {
@@ -464,7 +441,22 @@ export function evaluateMeterChange(
     let propReg: string | null = null;
     let rowStatus: IntervalComparisonRow['status'] = isDuplicate ? 'DUPLICATE' : 'INVALID';
 
-    if (canEvaluateSchedules && !isDuplicate) {
+    const split = boundaries.some(
+      (t) => interval.utcMs < t && t < interval.utcMs + interval.durationMinutes * 60000,
+    );
+    if (split && !isDuplicate) {
+      // Interval energy cannot be divided in proportion to time without load-shape data.
+      rowCodes.push('SPLIT_INTERVAL');
+      findings.push({
+        code: 'SPLIT_INTERVAL',
+        severity: 'INSUFFICIENT_EVIDENCE',
+        intervalStartIso: interval.rawIso,
+        message:
+          'A boundary falls inside the reading at ' +
+          interval.rawIso +
+          '. Obtain aligned reads. No Wh allocated for this row.',
+      });
+    } else if (canEvaluateSchedules && !isDuplicate) {
       authMatches = resolveSegmentsAt(interval.utcMs, authorizedSegments);
       propMatches = resolveSegmentsAt(interval.utcMs, proposedSegments);
 
@@ -540,11 +532,20 @@ export function evaluateMeterChange(
         } else if (prevRow.status === 'MATCHED' && rowStatus !== 'MATCHED') {
           changeSincePreviousRun = 'NEW_MISMATCH';
           changedIntervalCount += 1;
-        } else if (prevRow.proposedRegisterId !== propReg || prevRow.status !== rowStatus) {
+        } else if (
+          prevRow.proposedRegisterId !== propReg ||
+          prevRow.authorizedRegisterId !== authReg ||
+          prevRow.status !== rowStatus
+        ) {
           changeSincePreviousRun = 'ASSIGNMENT_CHANGED';
           changedIntervalCount += 1;
         } else {
-          changeSincePreviousRun = 'UNCHANGED';
+          if (prevRow.wh !== interval.wh || prevRow.durationMinutes !== interval.durationMinutes) {
+            changeSincePreviousRun = 'READING_CHANGED';
+            changedIntervalCount += 1;
+          } else {
+            changeSincePreviousRun = 'UNCHANGED';
+          }
         }
       }
     }
@@ -569,29 +570,20 @@ export function evaluateMeterChange(
     deltaWh: r.proposedWh - r.authorizedWh,
   }));
 
-  // A clean replay is only meaningful if the export brackets both changes.
-  // Preserve a proven failure even if part of the series is also missing.
-  if (!findings.some(f => f.severity === 'ERROR') && parsedIntervals.length && canEvaluateSchedules) {
-    const starts = new Set(parsedIntervals.map(r => r.utcMs));
-    const boundary = [...authorizedSegments, ...proposedSegments]
-      .flatMap(s => [s.startMs, s.endMs]).filter(Number.isFinite)
-      .find(t => t <= parsedIntervals[0].utcMs || !starts.has(t));
-    const broken = parsedIntervals.find((r, i) =>
-      !Number.isSafeInteger(r.durationMinutes) || r.durationMinutes <= 0 ||
-      (i > 0 && parsedIntervals[i-1].utcMs + parsedIntervals[i-1].durationMinutes * 60000 !== r.utcMs));
-    if (broken || boundary !== undefined) {
-      findings.push({
-        code: 'INCOMPLETE_READ_WINDOW',
-        severity: 'INSUFFICIENT_EVIDENCE',
-        message: broken
-          ? `Readings are missing, overlap or have invalid duration near ${broken.rawIso}. Attach a continuous export.`
-          : `Include a reading before and one starting at ${new Date(boundary!).toISOString()}. Check interval alignment.`,
-      });
-    }
+  // Keep a proven assignment error visible even if some other readings are missing.
+  const coverage = assessWindow(parsedIntervals, boundaries, input.expectedWindow);
+  if (coverage.problem && parsedIntervals.length) {
+    findings.push({
+      code: 'INCOMPLETE_READ_WINDOW',
+      severity: findings.some((f) => f.severity === 'ERROR') ? 'ERROR' : 'INSUFFICIENT_EVIDENCE',
+      message: coverage.problem,
+    });
   }
 
   const hasInsufficientEvidence =
-    findings.some((f) => f.severity === 'INSUFFICIENT_EVIDENCE') || !canEvaluateSchedules || parsedIntervals.length === 0;
+    findings.some((f) => f.severity === 'INSUFFICIENT_EVIDENCE') ||
+    !canEvaluateSchedules ||
+    parsedIntervals.length === 0;
   const hasErrors = findings.some((f) => f.severity === 'ERROR');
 
   let status: ReviewStatus;
@@ -607,13 +599,33 @@ export function evaluateMeterChange(
 
   const canonicalPayload = JSON.stringify({
     policyVersion: POLICY_VERSION,
-    nmiOrMeterId: input.nmiOrMeterId.trim(),
+    nmiOrMeterId: input.nmiOrMeterId?.trim() || '',
+    // Forge may reorder object keys when the record is persisted.
+    expectedWindow: input.expectedWindow
+      ? [input.expectedWindow.startIso, input.expectedWindow.endIso, input.expectedWindow.minutes]
+      : null,
+    channel: input.channel
+      ? [
+          input.channel.format,
+          input.channel.nmi,
+          input.channel.suffix,
+          input.channel.register,
+          input.channel.meterSerial,
+          input.channel.unit,
+          input.channel.date,
+          input.channel.minutes,
+          input.channel.quality,
+        ]
+      : null,
     oldRegisterId: oldReg,
     newRegisterId: newReg,
     authorizedCutoverIso: input.authorizedCutoverIso?.trim() || null,
     proposedCutoverIso: input.proposedCutoverIso?.trim() || null,
-    authorizedSegments: input.authorizedSegments || null,
-    proposedSegments: input.proposedSegments || null,
+    authorizedSegments:
+      input.authorizedSegments?.map((s) => [s.segmentId, s.registerId, s.startIso, s.endIso]) || null,
+    proposedSegments:
+      input.proposedSegments?.map((s) => [s.segmentId, s.registerId, s.startIso, s.endIso]) || null,
+    invalidReads: parsedIntervals.length === input.intervals?.length ? null : input.intervals,
     intervals: parsedIntervals.map((x) => ({ t: x.utcIso, d: x.durationMinutes, w: x.wh })),
   });
 
@@ -621,7 +633,9 @@ export function evaluateMeterChange(
 
   let summaryHeadline: string;
   if (status === 'INSUFFICIENT_EVIDENCE') {
-    summaryHeadline = findings.find(f => f.code === 'INCOMPLETE_READ_WINDOW')?.message ?? `Insufficient evidence (${findings.length} input check${findings.length === 1 ? '' : 's'} needed before replay).`;
+    summaryHeadline =
+      findings.find((f) => f.code === 'INCOMPLETE_READ_WINDOW')?.message ??
+      `Insufficient evidence (${findings.length} input check${findings.length === 1 ? '' : 's'} needed before replay).`;
   } else if (status === 'FAILED') {
     const parts: string[] = [];
     if (misassignedIntervalCount > 0) {
@@ -642,6 +656,8 @@ export function evaluateMeterChange(
     status,
     inputDigest,
     totalIntervalCount: parsedIntervals.length,
+    coverage,
+    removedIntervalCount: [...prevRowMap.keys()].filter((t) => !seenTimestamps.has(t)).length,
     totalAuthorizedWh,
     totalProposedWh,
     totalEnergyDeltaWh,
@@ -656,4 +672,24 @@ export function evaluateMeterChange(
     rows,
     summaryHeadline,
   };
+}
+
+/** Precision of the reported energy. A gap is never a zero Wh reading. */
+export function energyBasis(ev: MeterEvaluationResult) {
+  if (ev.status === 'INSUFFICIENT_EVIDENCE' || !ev.totalIntervalCount) return 'UNKNOWN';
+  if (ev.coverage?.problem || ev.overlapCount || ev.duplicateCount || ev.gapCount) return 'PARTIAL';
+  return ev.coverage?.basis === 'declared' ? 'DECLARED_WINDOW' : 'OBSERVED_SPAN';
+}
+
+export function energyNote(ev: MeterEvaluationResult) {
+  switch (energyBasis(ev)) {
+    case 'UNKNOWN':
+      return 'Energy at risk is unknown. Supply complete evidence before release.';
+    case 'PARTIAL':
+      return 'Only observed, unambiguous assignments are quantified. Hold for review.';
+    case 'OBSERVED_SPAN':
+      return 'Observed span only. Declare an expected window to detect clipped file edges.';
+    case 'DECLARED_WINDOW':
+      return 'Every slot in the declared export window is present.';
+  }
 }

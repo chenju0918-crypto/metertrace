@@ -1,6 +1,11 @@
+import { decisionBrief } from './domain/decisionBrief';
+import { inputFromWorkOrder } from './domain/workOrderInput';
+import { MAX_READS } from './domain/readWindow';
 import Resolver from '@forge/resolver';
 import { parseIntervalCsv } from './domain/csvParser';
 import {
+  energyBasis,
+  energyNote,
   evaluateMeterChange,
   formatKwhFromWh,
   formatWh,
@@ -43,20 +48,23 @@ export interface JiraEventPayload {
 
 function extractAccountId(context: unknown): string {
   const ctx = context as { accountId?: string } | undefined;
-  return ctx?.accountId || 'unknown-account';
+  if (!ctx?.accountId) throw new Error('Open this verification in an authenticated Jira session.');
+  return ctx.accountId;
 }
 
 function extractIssueIdOrKey(context: unknown, payload?: Record<string, unknown>): string | null {
   if (typeof payload?.issueIdOrKey === 'string' && payload.issueIdOrKey.trim()) {
     return payload.issueIdOrKey.trim();
   }
-  const ctx = context as {
-    extension?: {
-      issue?: { id?: string; key?: string };
-      issueId?: string;
-      issueKey?: string;
-    };
-  } | undefined;
+  const ctx = context as
+    | {
+        extension?: {
+          issue?: { id?: string; key?: string };
+          issueId?: string;
+          issueKey?: string;
+        };
+      }
+    | undefined;
   return (
     ctx?.extension?.issue?.id ||
     ctx?.extension?.issue?.key ||
@@ -70,20 +78,12 @@ function unwrapActionArgs(
   rawPayload: unknown,
   rawContext?: unknown,
 ): { args: Record<string, unknown>; accountId: string | null } {
-  const obj = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as Record<
-    string,
-    unknown
-  >;
+  const obj = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as Record<string, unknown>;
   const nested =
-    obj.payload && typeof obj.payload === 'object'
-      ? (obj.payload as Record<string, unknown>)
-      : obj;
-  const ctx = (rawContext && typeof rawContext === 'object'
-    ? rawContext
-    : obj.context && typeof obj.context === 'object'
-      ? obj.context
-      : {}) as { accountId?: string };
-
+    obj.payload && typeof obj.payload === 'object' ? (obj.payload as Record<string, unknown>) : obj;
+  // Forge passes the account in the handler's trusted second argument.
+  // A model-provided payload, even a nested context object, is input only.
+  const ctx = (rawContext && typeof rawContext === 'object' ? rawContext : {}) as { accountId?: string };
   return {
     args: nested,
     accountId: ctx.accountId || null,
@@ -136,18 +136,40 @@ function formatRecordForAgent(record: StoredReviewRecord) {
     authorizedCutoverIso: record.input.authorizedCutoverIso,
     proposedCutoverIso: record.input.proposedCutoverIso,
     totalIntervalsChecked: ev.totalIntervalCount,
-    totalAuthorizedKwh: formatKwhFromWh(ev.totalAuthorizedWh),
-    totalProposedKwh: formatKwhFromWh(ev.totalProposedWh),
-    totalEnergyDeltaWh: ev.totalEnergyDeltaWh,
-    totalEnergyDeltaKwh: formatKwhFromWh(ev.totalEnergyDeltaWh),
-    misassignedIntervalCount: ev.misassignedIntervalCount,
-    misassignedWh: ev.misassignedWh,
-    misassignedKwh: formatKwhFromWh(ev.misassignedWh),
+    energyBasis: energyBasis(ev),
+    energyNote: energyNote(ev),
+    decision: decisionBrief(record.input, ev),
+    freshnessWarning:
+      record.kind === 'JIRA_ISSUE' && record.sourceState !== 'FRESH'
+        ? 'Only historical figures are available. Re-verify against Jira before using them.'
+        : null,
+    sourceFile: record.sourceFile || null,
+    channel: record.input.channel || null,
+    revision: record.revisions[0]?.revisionNumber ?? null,
+    policy: ev.policyVersion,
+    affectedIntervalsTruncated: ev.rows.filter((r) => r.status !== 'MATCHED').length > 25,
+    totalAuthorizedKwh: energyBasis(ev) === 'UNKNOWN' ? null : formatKwhFromWh(ev.totalAuthorizedWh),
+    totalProposedKwh: energyBasis(ev) === 'UNKNOWN' ? null : formatKwhFromWh(ev.totalProposedWh),
+    totalEnergyDeltaWh: energyBasis(ev) === 'UNKNOWN' ? null : ev.totalEnergyDeltaWh,
+    totalEnergyDeltaKwh: energyBasis(ev) === 'UNKNOWN' ? null : formatKwhFromWh(ev.totalEnergyDeltaWh),
+    misassignedIntervalCount: energyBasis(ev) === 'UNKNOWN' ? null : ev.misassignedIntervalCount,
+    misassignedWh: energyBasis(ev) === 'UNKNOWN' ? null : ev.misassignedWh,
+    misassignedKwh: energyBasis(ev) === 'UNKNOWN' ? null : formatKwhFromWh(ev.misassignedWh),
     overlapCount: ev.overlapCount,
     gapCount: ev.gapCount,
     duplicateCount: ev.duplicateCount,
     inputDigest: ev.inputDigest,
     summaryHeadline: ev.summaryHeadline,
+    coverage: ev.coverage
+      ? {
+          basis: ev.coverage.basis,
+          expected: ev.coverage.expected,
+          observed: ev.coverage.present,
+          missing: ev.coverage.missing,
+          problem: ev.coverage.problem,
+        }
+      : null,
+    findings: ev.findings.slice(0, 4).map((f) => f.message),
     affectedIntervals: ev.rows
       .filter((r) => r.status !== 'MATCHED')
       .slice(0, 25)
@@ -169,6 +191,44 @@ export function createMeterTraceRuntime(deps: {
 }) {
   const resolver = new Resolver();
 
+  async function bindWorkOrder(issueIdOrKey: string, accountId: string, displayedFingerprint?: string) {
+    const found = await deps.store.getIssueReviewAsUser(issueIdOrKey, { readOnly: true });
+    if (!found.ok) return found;
+    if (found.exists)
+      return {
+        ok: false,
+        status: 409,
+        error: 'This issue has a review. Reopen it and re-verify against Jira.',
+      };
+    const live = await deps.readWorkOrderContext?.(found.issue.id);
+    if (!live)
+      return {
+        ok: false,
+        status: 502,
+        error: 'Could not load live Jira evidence. Retry after checking access.',
+      };
+    if (displayedFingerprint && live.materialFingerprint !== displayedFingerprint) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'The ticket changed after you opened it. Reload the evidence before verifying.',
+      };
+    }
+    const source = inputFromWorkOrder(live, 'JIRA-' + found.issue.id);
+    if (!source.ok) return { ok: false, status: 422, error: source.error };
+    const saved = await deps.store.saveAndRecheckIssueReview({
+      issueIdOrKey: found.issue.id,
+      accountId,
+      input: source.input,
+      expectedFingerprint: live.materialFingerprint,
+      expectedRevision: 0,
+      sourceFile: live.intervalsCsv?.filename,
+    });
+    if (!saved.ok) return saved;
+    const dependencyContext = await deps.inspectDependencies(saved.issue.id);
+    return { ok: true, record: saved.record, issue: saved.issue, dependencyContext };
+  }
+
   async function contextIfUnreviewed(
     lookup: Awaited<ReturnType<ReviewStoreApi['getIssueReviewAsUser']>>,
   ): Promise<WorkOrderExtraction | null> {
@@ -178,15 +238,19 @@ export function createMeterTraceRuntime(deps: {
 
   resolver.define('getContextBootstrap', async (req) => {
     const accountId = extractAccountId(req.context);
-    const ctx = req.context as {
-      moduleKey?: string;
-      cloudId?: string;
-      siteUrl?: string;
-    } | undefined;
+    const ctx = req.context as
+      | {
+          moduleKey?: string;
+          cloudId?: string;
+          siteUrl?: string;
+        }
+      | undefined;
 
     const issueIdOrKey = extractIssueIdOrKey(req.context, req.payload as Record<string, unknown>);
     const isIssuePanel = Boolean(issueIdOrKey) || ctx?.moduleKey === 'metertrace-issue-panel';
 
+    if (isIssuePanel && !issueIdOrKey)
+      throw new Error('Jira did not identify this issue. Reload the issue panel.');
     if (isIssuePanel && issueIdOrKey) {
       const [issueReviewRes, dependencyContext] = await Promise.all([
         deps.store.getIssueReviewAsUser(issueIdOrKey),
@@ -226,7 +290,17 @@ export function createMeterTraceRuntime(deps: {
       dependencyContext: null,
       workOrderContext: null,
       sampleReview,
-      recentIssueReviews,
+      recentIssueReviews: recentIssueReviews.map((r) => ({
+        reviewId: r.reviewId,
+        jiraIssueId: r.jiraIssueId,
+        jiraIssueKey: r.jiraIssueKey,
+        jiraIssueSummary: r.jiraIssueSummary,
+        updatedAtIso: r.updatedAtIso,
+        sourceState: r.sourceState,
+        status: r.latestEvaluation.status,
+        misassignedWh:
+          energyBasis(r.latestEvaluation) === 'UNKNOWN' ? null : r.latestEvaluation.misassignedWh,
+      })),
       presets: SAMPLE_PRESETS.map((p) => ({
         presetId: p.presetId,
         label: p.label,
@@ -251,6 +325,13 @@ export function createMeterTraceRuntime(deps: {
     if (!payload.input) {
       return { ok: false, error: 'Missing evaluation input payload.' };
     }
+    if (
+      !Array.isArray(payload.input.intervals) ||
+      payload.input.intervals.length > MAX_READS ||
+      JSON.stringify(payload.input).length > 64000
+    ) {
+      return { ok: false, error: 'Provide a cutover window of up to ' + MAX_READS + ' readings.' };
+    }
     const record = await deps.store.updateAndRecheckSampleReview(accountId, payload.input);
     return { ok: true, record };
   });
@@ -269,45 +350,10 @@ export function createMeterTraceRuntime(deps: {
   });
 
   resolver.define('saveIssueReview', async (req) => {
-    const accountId = extractAccountId(req.context);
-    const payload = (req.payload || {}) as {
-      issueIdOrKey?: string;
-      input?: Omit<MeterEvaluationInput, 'reviewId'>;
-    };
     const issueIdOrKey = extractIssueIdOrKey(req.context, req.payload as Record<string, unknown>);
-    if (!issueIdOrKey) {
-      return { ok: false, status: 400, error: 'Jira issue key or ID is required.' };
-    }
-    if (!payload.input) {
-      return { ok: false, status: 400, error: 'Meter evaluation input is required.' };
-    }
-
-    const candidate = { ...payload.input, reviewId: 'preview' };
-    let expectedFingerprint: string | undefined;
-    if (evaluateMeterChange(candidate).status === 'PASSED') {
-      const live = await deps.readWorkOrderContext?.(issueIdOrKey);
-      if (!live || live.attachmentError || live.missingFields.length) {
-        return { ok: false, status: 422, error: 'To clear release, complete the Jira description and attach the interval CSV.' };
-      }
-      const diff = mergeWorkOrderIntoInput(candidate, live);
-      if (candidate.authorizedSegments?.length || candidate.proposedSegments?.length ||
-          diff.changes.length || diff.csvErrors.length || diff.missingFromWorkOrder.length) {
-        return { ok: false, status: 409, error: 'Inputs differ from Jira. Correct the work order, then re-verify against Jira.' };
-      }
-      expectedFingerprint = live.materialFingerprint;
-    }
-    const saved = await deps.store.saveAndRecheckIssueReview({
-      expectedFingerprint,
-      issueIdOrKey,
-      accountId,
-      input: payload.input,
-    });
-    if (!saved.ok) {
-      return saved;
-    }
-
-    const dependencyContext = await deps.inspectDependencies(saved.issue.id);
-    return { ok: true, record: saved.record, issue: saved.issue, dependencyContext };
+    if (!issueIdOrKey) return { ok: false, status: 400, error: 'Jira issue key or ID is required.' };
+    const payload = (req.payload || {}) as { displayedFingerprint?: string };
+    return bindWorkOrder(issueIdOrKey, extractAccountId(req.context), payload.displayedFingerprint);
   });
 
   resolver.define('recheckIssueReview', async (req) => {
@@ -341,6 +387,10 @@ export function createMeterTraceRuntime(deps: {
     let csvErrors: string[] = [];
     let expectedFingerprint: string | undefined;
     let contextReread = false;
+    let sourceFile: string | undefined;
+    if (!deps.readWorkOrderContext) {
+      return { ok: false, status: 502, error: 'Cannot reach Jira to verify this review. Retry later.' };
+    }
     if (deps.readWorkOrderContext) {
       const extraction = await deps.readWorkOrderContext(found.issue.id);
       if (!extraction) {
@@ -358,6 +408,9 @@ export function createMeterTraceRuntime(deps: {
           csvErrors: [extraction.attachmentError],
         };
       }
+      if (extraction.conflicts?.length) {
+        return { ok: false, status: 422, error: extraction.conflicts.join(' ') };
+      }
       const merged = mergeWorkOrderIntoInput(found.record.input, extraction);
       if (merged.csvErrors.length > 0) {
         return {
@@ -372,7 +425,10 @@ export function createMeterTraceRuntime(deps: {
         return { ok: false, status: 422, error: 'Restore missing Jira evidence: ' + missing.join(', ') };
       }
       expectedFingerprint = extraction.materialFingerprint;
-      input = { ...merged.input, authorizedSegments: undefined, proposedSegments: undefined };
+      const current = inputFromWorkOrder(extraction, found.record.reviewId);
+      if (!current.ok) return { ok: false, status: 422, error: current.error };
+      input = current.input;
+      sourceFile = extraction.intervalsCsv?.filename;
       inputChanges = merged.changes;
       missingFromWorkOrder = merged.missingFromWorkOrder;
       csvErrors = merged.csvErrors;
@@ -385,6 +441,8 @@ export function createMeterTraceRuntime(deps: {
       accountId,
       input,
       expectedFingerprint,
+      sourceFile,
+      expectedRevision: found.record.revisions[0]?.revisionNumber || found.record.revisions.length,
       inputChangesFromJira: inputChanges,
     });
     if (!saved.ok) {
@@ -464,13 +522,12 @@ export function createMeterTraceRuntime(deps: {
     const issueKey = typeof args.issueKey === 'string' ? args.issueKey.trim() : '';
 
     if (!issueKey || /^sample(-nm-402)?$/i.test(issueKey)) {
-      const sample = accountId
-        ? await deps.store.getOrCreateSampleReview(accountId)
-        : ephemeralSampleRecord();
+      const sample =
+        (accountId && (await deps.store.getSampleReviewIfExists(accountId))) || ephemeralSampleRecord();
       return formatRecordForAgent(sample);
     }
 
-    const found = await deps.store.getIssueReviewAsUser(issueKey);
+    const found = await deps.store.getIssueReviewAsUser(issueKey, { readOnly: true });
     if (!found.ok) {
       return {
         ok: false,
@@ -521,11 +578,10 @@ export function createMeterTraceRuntime(deps: {
 
     let baseRecord: StoredReviewRecord;
     if (!issueKey || /^sample(-nm-402)?$/i.test(issueKey)) {
-      baseRecord = accountId
-        ? await deps.store.getOrCreateSampleReview(accountId)
-        : ephemeralSampleRecord();
+      baseRecord =
+        (accountId && (await deps.store.getSampleReviewIfExists(accountId))) || ephemeralSampleRecord();
     } else {
-      const found = await deps.store.getIssueReviewAsUser(issueKey);
+      const found = await deps.store.getIssueReviewAsUser(issueKey, { readOnly: true });
       if (!found.ok) {
         return { ok: false, error: found.error, statusCode: found.status };
       }
@@ -540,33 +596,46 @@ export function createMeterTraceRuntime(deps: {
       baseRecord = found.record;
     }
 
-    const simulated = evaluateMeterChange(
-      {
-        ...baseRecord.input,
-        proposedSegments: undefined,
-        proposedCutoverIso,
-      },
-      baseRecord.latestEvaluation,
-    );
+    const trial = { ...baseRecord.input, proposedSegments: undefined, proposedCutoverIso };
+    const simulated = evaluateMeterChange(trial, baseRecord.latestEvaluation);
 
     return {
       simulationOnly: true,
+      decision: decisionBrief(trial, simulated),
+      sourceState: baseRecord.sourceState,
+      savedReleaseGate: computeReleaseGate({
+        status: baseRecord.latestEvaluation.status,
+        sourceState: baseRecord.sourceState,
+      }),
+      savedInputDigest: baseRecord.latestEvaluation.inputDigest,
+      requiresReverification: baseRecord.kind === 'JIRA_ISSUE',
+      coverageProblem: simulated.coverage?.problem || null,
+      energyBasis: energyBasis(simulated),
+      energyNote: energyNote(simulated),
+      basisWarning:
+        baseRecord.sourceState === 'STALE_SOURCE_UPDATED'
+          ? 'Simulation uses a stale snapshot. Re-read Jira before making a decision.'
+          : null,
       reviewId: baseRecord.reviewId,
       jiraIssueKey: baseRecord.jiraIssueKey,
       authorizedCutoverIso: baseRecord.input.authorizedCutoverIso,
       savedProposedCutoverIso: baseRecord.input.proposedCutoverIso,
       testedProposedCutoverIso: proposedCutoverIso,
       status: simulated.status,
-      totalEnergyDeltaWh: simulated.totalEnergyDeltaWh,
-      totalEnergyDeltaKwh: formatKwhFromWh(simulated.totalEnergyDeltaWh),
-      misassignedIntervalCount: simulated.misassignedIntervalCount,
-      misassignedWh: simulated.misassignedWh,
-      misassignedKwh: formatKwhFromWh(simulated.misassignedWh),
+      totalEnergyDeltaWh: energyBasis(simulated) === 'UNKNOWN' ? null : simulated.totalEnergyDeltaWh,
+      totalEnergyDeltaKwh:
+        energyBasis(simulated) === 'UNKNOWN' ? null : formatKwhFromWh(simulated.totalEnergyDeltaWh),
+      misassignedIntervalCount:
+        energyBasis(simulated) === 'UNKNOWN' ? null : simulated.misassignedIntervalCount,
+      misassignedWh: energyBasis(simulated) === 'UNKNOWN' ? null : simulated.misassignedWh,
+      misassignedKwh:
+        energyBasis(simulated) === 'UNKNOWN' ? null : formatKwhFromWh(simulated.misassignedWh),
       changedIntervalCountVsSaved: simulated.changedIntervalCount,
       inputDigest: simulated.inputDigest,
       summaryHeadline: simulated.summaryHeadline,
       resolvedIntervalsSample: simulated.rows
         .filter((r) => r.changeSincePreviousRun === 'RESOLVED_MISMATCH')
+        .slice(0, 25)
         .map((r) => ({
           intervalStartIso: r.intervalStartIso,
           wh: formatWh(r.wh),
@@ -587,6 +656,7 @@ export function createMeterTraceRuntime(deps: {
 
   return {
     handler: resolver.getDefinitions(),
+    bindWorkOrder,
     onJiraIssueEvent,
     recheckIssueReviewAgainstJira,
     reviewMeterChangeAction,
@@ -596,7 +666,8 @@ export function createMeterTraceRuntime(deps: {
 
 const defaultRuntime = createMeterTraceRuntime({
   store: {
-    fetchJiraIssueAsUser: async (k) => getIssueReviewAsUser(k).then((r) => (r.ok ? { ok: true, issue: r.issue } : r)),
+    fetchJiraIssueAsUser: async (k) =>
+      getIssueReviewAsUser(k).then((r) => (r.ok ? { ok: true, issue: r.issue } : r)),
     getOrCreateSampleReview,
     getSampleReviewIfExists,
     updateAndRecheckSampleReview,

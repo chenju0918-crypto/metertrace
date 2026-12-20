@@ -1,3 +1,7 @@
+import { KIT_ORDER, KIT_STREAM, MISSING_STREAM } from './kitProfile';
+import { INDUSTRIAL_ORDER, INDUSTRIAL_STREAM } from './industrialProfile';
+import { extractWorkOrderContext } from './workOrderExtractor';
+import { inputFromWorkOrder } from './workOrderInput';
 import { IntervalReadingInput, MeterEvaluationInput, RegisterMappingSegment } from './meterReplayEngine';
 
 export interface SampleScenarioPreset {
@@ -7,7 +11,11 @@ export interface SampleScenarioPreset {
   input: MeterEvaluationInput;
 }
 
-function buildFiveMinuteSeries(startUtcIso: string, count: number, whPerInterval: number): IntervalReadingInput[] {
+function buildFiveMinuteSeries(
+  startUtcIso: string,
+  count: number,
+  whPerInterval: number,
+): IntervalReadingInput[] {
   const startMs = Date.parse(startUtcIso);
   const rows: IntervalReadingInput[] = [];
   for (let i = 0; i < count; i += 1) {
@@ -56,17 +64,48 @@ const OVERLAP_PROPOSED_SEGMENTS: RegisterMappingSegment[] = [
   },
 ];
 
+function importCase(reviewId: string, descriptionText: string, csvText: string): MeterEvaluationInput {
+  const raw = extractWorkOrderContext({
+    summary: '',
+    descriptionText,
+    intervalsCsv: { attachmentId: 'demo', filename: 'intervals.csv', csvText },
+  });
+  const data = inputFromWorkOrder(raw, reviewId);
+  if (!data.ok || raw.missingFields.length) throw new Error('Invalid built-in example ' + reviewId);
+  return data.input;
+}
+
 export const SAMPLE_PRESETS: SampleScenarioPreset[] = [
   {
     presetId: 'cutover-offset-6',
-    label: 'Cutover Offset (0 kWh total diff, 6 readings misassigned)',
+    label: 'Late cutover',
     description:
       'Work order cutover at 10:00Z vs. proposed register effective time at 10:30Z. Total kWh reconciles to 0.000 kWh, while 3.000 kWh (6 intervals) are misassigned.',
     input: PRIMARY_SAMPLE_INPUT,
   },
   {
+    presetId: 'field-ticket',
+    label: 'Field work order',
+    description: 'Replay the MTR-9120 judge kit with 18 uneven interval readings.',
+    input: importCase('SAMPLE-MTR-9120', KIT_ORDER, KIT_STREAM),
+  },
+  {
+    presetId: 'missing',
+    label: 'Missing readings',
+    description:
+      'The same export without the four disputed rows. A zero visible discrepancy cannot release it.',
+    input: importCase('SAMPLE-GAP-9120', KIT_ORDER, MISSING_STREAM),
+  },
+  {
+    presetId: 'industrial',
+    label: 'Industrial load',
+    description:
+      'A simulated NEM12 market day using UCI steel energy values. Two high-load intervals change registers.',
+    input: importCase('SAMPLE-STEEL', INDUSTRIAL_ORDER, INDUSTRIAL_STREAM),
+  },
+  {
     presetId: 'aemo-offset-1000',
-    label: 'NEM +10:00 Offset Boundary Replay',
+    label: 'Time zones',
     description:
       'Mixed +10:00 Australian Eastern Standard Time timestamps against a UTC work-order cutover (10:00+10:00 = 00:00Z vs. 00:20Z proposed).',
     input: {
@@ -90,7 +129,7 @@ export const SAMPLE_PRESETS: SampleScenarioPreset[] = [
   },
   {
     presetId: 'overlapping-window',
-    label: 'Overlapping Register Window Integrity Failure',
+    label: 'Register overlap',
     description:
       'Old register remains active until 10:15Z while new register activates at 10:00Z, double-covering three 5-minute intervals.',
     input: {

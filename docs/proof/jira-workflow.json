@@ -1,0 +1,169 @@
+{
+  "scope": "Synthetic exercises on one Jira Cloud test site. Redacted extracts, no authentication data.",
+  "attempts": [
+    {
+      "step": "replay-unreviewed",
+      "issue": "GRID-7",
+      "transition": "Done",
+      "attemptedAt": "2026-12-20T14:03:47+00:00",
+      "http": 400,
+      "validatorMessages": [
+        "MeterTrace: no verification exists for GRID-7. Open the MeterTrace panel and run a verification before releasing for settlement."
+      ],
+      "statusAfter": "Backlog",
+      "propertyAfter": null
+    },
+    {
+      "step": "replay-preview",
+      "issue": "GRID-7",
+      "transition": "Done",
+      "attemptedAt": "2026-12-20T14:19:52+00:00",
+      "http": 400,
+      "validatorMessages": [
+        "MeterTrace: release blocked for GRID-7. 4 intervals (2.151 kWh) would settle to the wrong register (Rev #1, sha256:515fffcf7a32)."
+      ],
+      "statusAfter": "Backlog",
+      "propertyAfter": {
+        "gate": "BLOCKED",
+        "verdict": "FAILED",
+        "sourceState": "FRESH",
+        "misassignedWh": 2151,
+        "misassignedIntervals": 4,
+        "revision": 1,
+        "inputDigest": "515fffcf7a322a83858fd070daf0625769bbaca56e341f747c5dca97a135200b",
+        "reviewedAt": "2026-12-20T14:10:14.964Z"
+      }
+    },
+    {
+      "step": "gap-missing-fixed",
+      "issue": "GRID-8",
+      "transition": "Done",
+      "attemptedAt": "2026-12-20T14:39:28+00:00",
+      "http": 400,
+      "validatorMessages": [
+        "MeterTrace: release blocked for GRID-8. Verification evidence is insufficient (Rev #2, sha256:ef98240f8b4f). Fix the work order inputs and re-verify."
+      ],
+      "statusAfter": "Backlog",
+      "propertyAfter": {
+        "gate": "BLOCKED",
+        "verdict": "INSUFFICIENT_EVIDENCE",
+        "sourceState": "FRESH",
+        "energyBasis": "UNKNOWN",
+        "revision": 2,
+        "inputDigest": "ef98240f8b4f649c347d3925bf62630f09e75285f80f1a71798e025b91fd0b7f",
+        "reviewedAt": "2026-12-20T14:39:11.272Z"
+      }
+    },
+    {
+      "step": "replay-stale",
+      "issue": "GRID-7",
+      "transition": "Done",
+      "attemptedAt": "2026-12-20T14:39:57+00:00",
+      "http": 400,
+      "validatorMessages": [
+        "MeterTrace: GRID-7 changed after the last verification (Rev #1, sha256:515fffcf7a32). Jira issue GRID-7 updated fields: description. Re-verify against Jira before releasing."
+      ],
+      "statusAfter": "Backlog",
+      "propertyAfter": {
+        "gate": "STALE",
+        "verdict": "FAILED",
+        "sourceState": "STALE_SOURCE_UPDATED",
+        "energyBasis": "STALE",
+        "revision": 1,
+        "inputDigest": "515fffcf7a322a83858fd070daf0625769bbaca56e341f747c5dca97a135200b",
+        "reviewedAt": "2026-12-20T14:10:14.964Z"
+      }
+    },
+    {
+      "step": "replay-corrected",
+      "issue": "GRID-7",
+      "transition": "Done",
+      "attemptedAt": "2026-12-20T14:45:40+00:00",
+      "http": 204,
+      "validatorMessages": [],
+      "statusAfter": "Done",
+      "propertyAfter": {
+        "gate": "CLEAR",
+        "verdict": "PASSED",
+        "sourceState": "FRESH",
+        "energyBasis": "DECLARED_WINDOW",
+        "misassignedWh": 0,
+        "misassignedIntervals": 0,
+        "revision": 2,
+        "inputDigest": "180242bdc4924ab1928e35122e6088ab9a52b60b388615c43af4b0e464ec52a6",
+        "reviewedAt": "2026-12-20T14:42:36.016Z"
+      }
+    },
+    {
+      "step": "steel-nem12",
+      "issue": "GRID-9",
+      "transition": "Done",
+      "attemptedAt": "2026-12-20T15:01:12+00:00",
+      "http": 400,
+      "validatorMessages": [
+        "MeterTrace: release blocked for GRID-9. 2 intervals (75.210 kWh) would settle to the wrong register (Rev #1, sha256:98fb4c25245e)."
+      ],
+      "statusAfter": "Backlog",
+      "propertyAfter": {
+        "gate": "BLOCKED",
+        "verdict": "FAILED",
+        "sourceState": "FRESH",
+        "energyBasis": "DECLARED_WINDOW",
+        "misassignedWh": 75210,
+        "misassignedIntervals": 2,
+        "revision": 1,
+        "inputDigest": "98fb4c25245e2a3175dd87f4e938e04a0e8e3b3c49365901244cb44fb4bc4e80",
+        "reviewedAt": "2026-12-20T14:51:26.525Z"
+      }
+    }
+  ],
+  "jqlPair": {
+    "filter": "key in (GRID-7, GRID-8)",
+    "queries": [
+      {
+        "at": "2026-12-20T14:45:42+00:00",
+        "clause": "meterTraceMisassignedWh = 0",
+        "issues": [
+          "GRID-7"
+        ]
+      },
+      {
+        "at": "2026-12-20T14:45:42+00:00",
+        "clause": "meterTraceVerdict = INSUFFICIENT_EVIDENCE",
+        "issues": [
+          "GRID-8"
+        ]
+      },
+      {
+        "at": "2026-12-20T14:45:43+00:00",
+        "clause": "meterTraceGate = BLOCKED",
+        "issues": [
+          "GRID-8"
+        ]
+      }
+    ]
+  },
+  "jqlThree": {
+    "at": "2026-12-20T15:01:15+00:00",
+    "rows": [
+      {
+        "issue": "GRID-7",
+        "status": "Done",
+        "gate": "CLEAR",
+        "wh": 0
+      },
+      {
+        "issue": "GRID-8",
+        "status": "Backlog",
+        "gate": "BLOCKED",
+        "wh": null
+      },
+      {
+        "issue": "GRID-9",
+        "status": "Backlog",
+        "gate": "BLOCKED",
+        "wh": 75210
+      }
+    ]
+  }
+}

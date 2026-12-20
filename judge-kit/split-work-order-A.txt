@@ -1,0 +1,6 @@
+Planned replacement of interval meter MTR-4821 serving NMI 6203394821 (test feeder).
+Outgoing register: REG-A1. Incoming register: REG-B2.
+Authorized field cutover recorded by crew lead: 2026-12-11T12:25:00+10:00.
+Proposed standing-data register effective timestamp from MDM change request CR-4821: 2026-12-11T12:30:00+10:00.
+Expected window: 2026-12-11T11:00:00+10:00 to 2026-12-11T14:00:00+10:00 every 5 min
+Interval reads exported from the MDM are attached (MTR-4821_five_min_A.csv). Synthetic review exercise.

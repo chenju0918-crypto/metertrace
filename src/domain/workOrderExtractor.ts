@@ -7,6 +7,9 @@
  * no LLM, fully unit-testable.
  */
 
+import type { ExpectedWindow } from './readWindow';
+import { parseStrictIsoWithOffset } from './timestamp';
+
 export type ContextSource = 'summary' | 'description' | 'attachment';
 
 export interface ExtractedField {
@@ -32,11 +35,15 @@ export interface WorkOrderExtraction {
   /** Set when a CSV attachment existed on the issue but could not be read or exceeded size limits. */
   attachmentError?: string | null;
   materialFingerprint?: string;
+  /** A separately declared half-open export window can detect clipped file edges. */
+  expectedWindow?: ExpectedWindow;
+  windowEvidence?: string;
+  conflicts?: string[];
   missingFields: string[];
 }
 
 const ISO_WITH_OFFSET =
-  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})/g;
+  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})(?![\w:+-])/g;
 
 const PROPOSED_HINT = /\b(proposed|standing[- ]data|mdm|effective|mapping|change request)\b/i;
 const AUTHORIZED_HINT = /\b(authori[sz]ed|work[- ]order|field|cutover|installed at|replaced at)\b/i;
@@ -69,83 +76,126 @@ function clip(text: string, max = 140): string {
 /** Text between the previous sentence boundary and the match start. */
 function leadingClause(text: string, index: number): string {
   const before = text.slice(0, index);
-  const boundary = Math.max(
-    before.lastIndexOf('. '),
-    before.lastIndexOf('\n'),
-    before.lastIndexOf('; '),
-  );
+  const boundary = Math.max(before.lastIndexOf('. '), before.lastIndexOf('\n'), before.lastIndexOf('; '));
   return before.slice(boundary + 1);
 }
 
 function sentenceAround(text: string, index: number, length: number): string {
-  const start = Math.max(
-    text.lastIndexOf('. ', index) + 1,
-    text.lastIndexOf('\n', index) + 1,
-    0,
+  const start = Math.max(text.lastIndexOf('. ', index) + 1, text.lastIndexOf('\n', index) + 1, 0);
+  const endCandidates = [text.indexOf('. ', index + length), text.indexOf('\n', index + length)].filter(
+    (i) => i >= 0,
   );
-  const endCandidates = [text.indexOf('. ', index + length), text.indexOf('\n', index + length)]
-    .filter((i) => i >= 0);
   const end = endCandidates.length ? Math.min(...endCandidates) + 1 : text.length;
   return clip(text.slice(start, end));
 }
 
-function findRegister(
-  sources: Array<{ source: ContextSource; text: string }>,
-  pattern: RegExp,
-): ExtractedField | null {
-  for (const { source, text } of sources) {
-    const m = pattern.exec(text);
-    pattern.lastIndex = 0;
-    if (m && m[1]) {
-      return { value: m[1].toUpperCase(), source, evidence: sentenceAround(text, m.index, m[0].length) };
-    }
+type Source = { source: ContextSource; text: string };
+
+function pickUnique(fields: ExtractedField[], name: string, conflicts: string[], time = false) {
+  const ids = new Set(
+    fields.map((f) => {
+      if (!time) return f.value;
+      const parsed = parseStrictIsoWithOffset(f.value);
+      return parsed.ok ? parsed.utcIso : f.value;
+    }),
+  );
+  if (ids.size > 1) {
+    conflicts.push('Conflicting ' + name + ' values. Keep one authoritative value in Jira.');
+    return null;
   }
-  return null;
+  return fields[0] || null;
 }
 
-function findMeterId(sources: Array<{ source: ContextSource; text: string }>): ExtractedField | null {
+function findRegister(sources: Source[], pattern: RegExp, name: string, conflicts: string[]) {
+  const fields: ExtractedField[] = [];
   for (const { source, text } of sources) {
-    const nmi = /\bNMI[\s:#-]*([0-9]{10,11})\b/i.exec(text);
-    const mtr = /\b(MTR-[A-Z0-9-]{2,24})\b/i.exec(text);
-    if (nmi || mtr) {
-      const parts: string[] = [];
-      if (nmi) parts.push(`NMI-${nmi[1]}`);
-      if (mtr) parts.push(mtr[1].toUpperCase());
-      const anchor = nmi || mtr!;
-      return {
-        value: parts.join(' / '),
+    for (const m of text.matchAll(pattern)) {
+      if (
+        /^(is|id|tbd|unknown|pending|missing|none|blank|n\/a|the|from|to|will|was|has|and)$/i.test(m[1])
+      )
+        continue;
+      fields.push({
+        value: m[1].toUpperCase(),
         source,
-        evidence: sentenceAround(text, anchor.index, anchor[0].length),
-      };
+        evidence: sentenceAround(text, m.index!, m[0].length),
+      });
     }
   }
-  return null;
+  return pickUnique(fields, name, conflicts);
 }
 
-function findCutovers(sources: Array<{ source: ContextSource; text: string }>): {
-  authorized: ExtractedField | null;
-  proposed: ExtractedField | null;
-} {
-  let authorized: ExtractedField | null = null;
-  let proposed: ExtractedField | null = null;
-
+function findMeterId(sources: Source[], conflicts: string[]): ExtractedField | null {
+  const nmis: ExtractedField[] = [];
+  const meters: ExtractedField[] = [];
   for (const { source, text } of sources) {
-    for (const m of text.matchAll(ISO_WITH_OFFSET)) {
-      const idx = m.index ?? 0;
-      const clause = leadingClause(text, idx);
-      const field: ExtractedField = {
-        value: m[0],
+    for (const m of text.matchAll(/\bNMI[ \t:#-]*([A-Z0-9]{10,11})\b/gi)) {
+      if (/\d/.test(m[1]))
+        nmis.push({
+          value: 'NMI-' + m[1].toUpperCase(),
+          source,
+          evidence: sentenceAround(text, m.index!, m[0].length),
+        });
+    }
+    for (const m of text.matchAll(/\bMTR-[A-Z0-9-]{2,24}\b/gi)) {
+      meters.push({
+        value: m[0].toUpperCase(),
         source,
-        evidence: sentenceAround(text, idx, m[0].length),
-      };
-      if (PROPOSED_HINT.test(clause)) {
-        if (!proposed) proposed = field;
-      } else if (AUTHORIZED_HINT.test(clause)) {
-        if (!authorized) authorized = field;
+        evidence: sentenceAround(text, m.index!, m[0].length),
+      });
+    }
+  }
+  const nmi = pickUnique(nmis, 'NMI', conflicts);
+  const meter = pickUnique(meters, 'meter', conflicts);
+  if (nmi && meter && nmi.source === meter.source && nmi.evidence === meter.evidence) {
+    return { ...nmi, value: nmi.value + ' / ' + meter.value };
+  }
+  return nmi || meter;
+}
+
+function findCutovers(sources: Source[], conflicts: string[]) {
+  const authorized: ExtractedField[] = [];
+  const proposed: ExtractedField[] = [];
+  const windows: Array<{ value: ExpectedWindow; evidence: string }> = [];
+  for (const { source, text } of sources) {
+    for (const line of text.split(/\n/)) {
+      if (!/^\s*Expected window\b/i.test(line)) continue;
+      const parts =
+        /^\s*Expected window\s*:\s*(\S+)\s+to\s+(\S+)\s+every\s+(\d{1,4})\s+min(?:ute)?s?\.?\s*$/i.exec(
+          line,
+        );
+      if (!parts) {
+        conflicts.push(
+          'Use “Expected window: <start> to <end> every 5 min” on its own line with ISO timestamps.',
+        );
+      } else {
+        windows.push({
+          value: { startIso: parts[1], endIso: parts[2], minutes: Number(parts[3]) },
+          evidence: clip(line),
+        });
       }
     }
+    let lastEnd = 0;
+    for (const m of text.matchAll(ISO_WITH_OFFSET)) {
+      const idx = m.index!;
+      const clause = leadingClause(text.slice(lastEnd, idx), idx - lastEnd);
+      lastEnd = idx + m[0].length;
+      const field = { value: m[0], source, evidence: sentenceAround(text, idx, m[0].length) };
+      const explicitAuth = /\bauthori[sz]ed\b/i.test(clause);
+      const explicitProp = /\bproposed\b/i.test(clause);
+      if (explicitAuth && explicitProp) {
+        conflicts.push('Separate authorized and proposed times into clearly labelled lines.');
+      } else if (explicitAuth) authorized.push(field);
+      else if (explicitProp || PROPOSED_HINT.test(clause)) proposed.push(field);
+      else if (AUTHORIZED_HINT.test(clause)) authorized.push(field);
+    }
   }
-  return { authorized, proposed };
+  if (windows.length > 1) conflicts.push('Specify a single expected export window.');
+  return {
+    authorized: pickUnique(authorized, 'authorized cutover', conflicts, true),
+    proposed: pickUnique(proposed, 'proposed effective time', conflicts, true),
+    expectedWindow: windows[0]?.value,
+    windowEvidence: windows[0]?.evidence,
+  };
 }
 
 export function extractWorkOrderContext(params: {
@@ -160,19 +210,27 @@ export function extractWorkOrderContext(params: {
     { source: 'summary', text: params.summary || '' },
   ];
 
+  const conflicts: string[] = [];
   const oldRegisterId = findRegister(
     sources,
-    /\b(?:outgoing|old|removed|existing)\s+register(?:\s+id)?\s*[:=]?\s*([A-Z][A-Z0-9_-]{1,31})/i,
+    /\b(?:outgoing|old|removed|existing)[ \t]+register(?:[ \t]+id)?(?:[ \t]*[:=][ \t]*|[ \t]+(?:is[ \t]+)?)([A-Z0-9][A-Z0-9_-]{0,31})(?![\w/-])/gi,
+    'outgoing register',
+    conflicts,
   );
   const newRegisterId = findRegister(
     sources,
-    /\b(?:incoming|new|installed|replacement)\s+register(?:\s+id)?\s*[:=]?\s*([A-Z][A-Z0-9_-]{1,31})/i,
+    /\b(?:incoming|new|installed|replacement)[ \t]+register(?:[ \t]+id)?(?:[ \t]*[:=][ \t]*|[ \t]+(?:is[ \t]+)?)([A-Z0-9][A-Z0-9_-]{0,31})(?![\w/-])/gi,
+    'incoming register',
+    conflicts,
   );
-  const nmiOrMeterId = findMeterId(sources);
-  const { authorized, proposed } = findCutovers(sources);
+  const nmiOrMeterId = findMeterId(sources, conflicts);
+  const { authorized, proposed, expectedWindow, windowEvidence } = findCutovers(sources, conflicts);
 
   const result: WorkOrderExtraction = {
     nmiOrMeterId,
+    conflicts,
+    expectedWindow,
+    windowEvidence,
     oldRegisterId,
     newRegisterId,
     authorizedCutoverIso: authorized,
@@ -204,13 +262,26 @@ export function pickIntervalCsvAttachment(
     (a) =>
       a.id &&
       a.filename &&
-      (/\.(csv|tsv|txt)$/i.test(a.filename) || /text\/(csv|plain|tab-separated-values)/i.test(a.mimeType || '')),
+      (/\.(csv|tsv|txt|nem12)$/i.test(a.filename) ||
+        /text\/(csv|plain|tab-separated-values)/i.test(a.mimeType || '')),
   );
   if (csvs.length === 0) return null;
-  const preferred =
-    csvs.find((a) => /interval|read|meter|nem12|mdm/i.test(a.filename || '')) || csvs[0];
+  const likely = csvs.filter(
+    (a) =>
+      /\.(csv|tsv|nem12)$/i.test(a.filename || '') ||
+      /interval|read|meter|nem12|mdm/i.test(a.filename || ''),
+  );
+  const pool = likely.length ? likely : csvs;
+  if (pool.length !== 1) {
+    return {
+      skippedReason: 'Multiple possible exports. Keep one interval file on this ticket and re-verify.',
+    };
+  }
+  const preferred = pool[0];
   if ((preferred.size || 0) > maxBytes) {
-    return { skippedReason: `Attachment ${preferred.filename} exceeds ${Math.round(maxBytes / 1024)} KB.` };
+    return {
+      skippedReason: `Attachment ${preferred.filename} exceeds ${Math.round(maxBytes / 1024)} KB.`,
+    };
   }
   return { id: preferred.id!, filename: preferred.filename! };
 }

@@ -1,0 +1,21 @@
+{
+  "at": "2026-12-20T14:38:41.953Z",
+  "tools": [
+    "review-meter-change",
+    "compare-cutover-boundary"
+  ],
+  "saved": {
+    "gate": "BLOCKED",
+    "verdict": "FAILED",
+    "source": "FRESH",
+    "revision": 1,
+    "misassignedWh": 2151,
+    "digestPrefix": "515fffcf7a32"
+  },
+  "whatIf": {
+    "simulationOnly": true,
+    "verdict": "PASSED",
+    "misassignedWh": 0
+  },
+  "unchangedOnReread": true
+}
