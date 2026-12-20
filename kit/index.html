@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>MeterTrace | Jira test files</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#102743;background:#f6f8fb}
+header{background:white;border-bottom:1px solid #d9e2ef}
+nav,main,footer{max-width:1152px;margin:auto;padding:0 28px}
+nav,.row,.intro,.brand,.actions,.line{display:flex;align-items:center;gap:13px;flex-wrap:wrap}
+nav{padding-block:15px;justify-content:space-between}.brand{font-size:21px;font-weight:730;letter-spacing:-.035em;gap:9px}.brand span{border-left:1px solid #c6d4e4;margin-left:8px;padding-left:16px;letter-spacing:0;font-size:14px;font-weight:500;color:#465b73}
+nav a,button,.btn{font-size:14px;font-weight:600}a{color:#1247a3;text-underline-offset:3px}nav a,.btn{text-decoration:none}nav a:hover,.btn:hover{text-decoration:underline}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;color:#15459b;background:white;border:1px solid #acbdd3;padding:8px 13px;line-height:1.35;min-height:38px;border-radius:6px;font-family:inherit;cursor:pointer}
+button:hover,.btn:hover{background:#edf4ff}.primary{color:white;background:#154db0;border-color:#154db0}.primary:hover{background:#0d3c92}
+a:focus-visible,summary:focus-visible,button:focus-visible{outline:3px solid #155ec9;outline-offset:4px}
+.intro,.row{justify-content:space-between}.intro{padding:31px 0 22px}h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,3vw,34px);font-weight:680;letter-spacing:-.04em;line-height:1.25}p{color:#415a76}
+.intro p{font-size:15px;margin-top:5px}h2{font-size:23px;letter-spacing:-.025em;font-weight:650}h3{font-size:15px;font-weight:650}
+.grid{display:grid;grid-template-columns:minmax(205px,245px) minmax(0,1fr);align-items:start;gap:21px}.steps{padding:8px;border-radius:12px;border:1px solid #d6dfeb;background:white}
+.steps button{width:100%;justify-content:flex-start;padding:12px 10px;gap:10px;font-weight:550;line-height:1.42;color:#294461;background:transparent;border:1px solid transparent;text-align:left}
+.steps button:hover{background:#f1f5fa}.steps [aria-pressed=true],.steps [aria-pressed=true]:hover{color:#133e92;background:#e7efff;font-weight:650}
+.n{font:13px ui-monospace,Consolas,monospace;color:#426891}aside p{margin:16px 7px 0;font-size:14px}aside a{display:inline-block;margin-top:8px}
+article{background:white;border-radius:12px;border:1px solid #d6dfeb;box-shadow:0 3px 8px #123c6b05}
+.body{padding:20px 24px}.top{border-bottom:1px solid #e0e8f2}.top p{margin-top:8px;font-size:15px;max-width:79ch}
+#gate{font-size:13px;padding:4px 11px;background:#ffecdf;color:#86370a;border-radius:20px;font-weight:650}#gate.ok{background:#daf5e8;color:#005442}
+.expected{padding:15px 24px;background:#f3f8ff;font-size:15px;border-radius:0 0 12px 12px;border-top:1px solid #dfe7f1}
+.expected strong{font-size:21px;letter-spacing:-.02em}.eyebrow{text-transform:uppercase;letter-spacing:.08em;font-size:12px;color:#4d627d;font-weight:650}
+.line{gap:10px 17px}.line>span{color:#425575}.spaced{margin-top:16px}
+.copy{border:none;background:#eef4ff;padding:6px 11px;font-size:13px;min-height:33px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9fc;border:1px solid #e0e7ef;border-radius:6px;padding:11px 14px;font:14px/1.52 ui-monospace,"Cascadia Mono",Consolas,monospace;color:#1d3b5c;margin:6px 0 0;user-select:all}
+.actions{gap:10px 20px}.filename{flex:1;min-width:0;font-size:13px;color:#3d5471;overflow-wrap:anywhere}
+#message{font-size:14px;min-height:0;color:#006051}#message:not(:empty){padding:0 24px 12px}
+details{border-bottom:1px solid #d8e2f0;padding:14px 4px;font-size:15px}details p{padding:8px 0 2px;max-width:84ch}summary{cursor:pointer;font-weight:630}footer{padding-top:22px;padding-bottom:40px;font-size:13px;color:#485f79}footer a{color:inherit}
+.doc{padding-top:12px}
+[hidden]{display:none!important}
+@media(max-width:790px){nav,main,footer{padding-inline:16px}.intro{padding-block:20px 16px}.intro p{font-size:14px}.grid{display:flex;flex-direction:column;gap:12px}aside,article{width:100%}.steps{display:grid;grid-template-columns:1fr 1fr;gap:2px}.steps button{padding:8px 5px;gap:5px;font-size:13px}aside p{margin:10px 3px;font-size:13px}.body,.expected{padding:16px}.top p{font-size:14px}pre{font-size:13px}.actions{gap:9px}.filename{flex-basis:100%}.brand span{display:none}nav{gap:10px}.line{gap:7px 12px}.line>span{font-size:14px}}
+@media(max-width:405px){.n{display:none}.brand{font-size:18px}.brand svg{width:26px}nav a{font-size:13px}.steps button{font-size:12px}.intro .btn{width:100%}.top h2{font-size:20px}}
+</style>
+</head>
+<body>
+<header><nav aria-label="Project">
+<div class="brand"><svg width="32" height="32" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="8" fill="#154ab5"/><path d="M6 21 H12 L16 9 L20 25 L24 14 H28" stroke="#fff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" fill="none"/><circle cx="28" cy="14" r="2.1" fill="#6af0d3"/></svg>MeterTrace<span>Jira test files</span></div>
+<a href="https://chenju0918-crypto.github.io/metertrace/">Open sample without Jira ↗</a>
+</nav></header>
+<main>
+<div class="intro"><div><h1>Test a meter change in Jira</h1>
+<p>Copy the issue text. Attach the CSV. Open <strong>MeterTrace Verification</strong>.</p></div>
+<a class="btn" href="MeterTrace-fixtures.zip" download>Download all files (.zip) ↓</a></div>
+<noscript>Use the complete ZIP above. START-HERE.md includes all setup steps and expected results.</noscript>
+<div class="grid">
+<aside>
+<div class="steps" id="choices" role="group" aria-label="Work order examples"></div>
+<p>Use a test project with MeterTrace installed. No customer data is required. This page never connects to Jira.<br><a href="#setup">How to set up the test</a></p>
+</aside>
+<article aria-labelledby="heading">
+<section class="body top" aria-live="polite">
+<div class="row"><h2 id="heading">Work order</h2><span id="gate"></span></div>
+<p id="task"></p>
+</section>
+<section class="body" aria-label="Issue fields">
+<div class="row"><h3>Summary</h3><button class="copy" data-copy="summary">Copy summary</button></div>
+<pre id="summary"></pre>
+<div class="row spaced"><h3>Description</h3><button class="copy" data-copy="description">Copy description</button></div>
+<pre id="description"></pre>
+<div class="actions spaced"><a href="MTR-9120_interval_reads.csv" id="file" class="btn primary" download>Download CSV ↓</a><span class="filename" id="filename"></span><a id="plain" href="work-order-description.txt" download>Get text file</a></div>
+</section>
+<p role="status" id="message"></p>
+<div class="row expected">
+<div><div class="eyebrow">Expected result</div>
+<div class="line"><strong id="amount"></strong><span id="result"></span></div></div>
+<a id="try" href="https://chenju0918-crypto.github.io/metertrace/">Open sample ↗</a></div>
+</article>
+</div>
+<section id="setup" class="doc" aria-label="Jira setup">
+<details open><summary>Install and verify the issue</summary>
+<p>A Jira Cloud site admin can use the installation link in the Devpost entry or <a href="https://github.com/chenju0918-crypto/metertrace#metertrace">the repository</a>. Use Browse Projects and Edit Issues permissions. Paste the fields above and attach a single CSV. Select <strong>View app actions → MeterTrace Verification → Verify Jira evidence</strong>. A what-if preview leaves the saved decision unchanged.</p></details>
+<details><summary>Test the rule on a dedicated workflow</summary><p>Use a company-managed test project. In Jira settings, open Work items → Workflows. Edit the transition into Done, then add <strong>Rules → Validate details → MeterTrace settlement release gate</strong> and publish. Every issue using that transition will need a passing review. Start with file 01, watch Done fail, then perform step 03 on the same ticket. <a href="https://github.com/chenju0918-crypto/metertrace/blob/main/docs/LIVE_TEST.md">See observed results</a>.</p></details>
+<details><summary>Read the decision through Atlassian MCP</summary><p>Before making the correction, try the <a href="https://github.com/chenju0918-crypto/metertrace/blob/main/docs/MCP_INTEGRATION.md">read-only verifier</a> on your own test key. The client reads a saved failure, tries the authorized time and checks that the same failure remains. Rovo and MCP are optional for the Jira workflow.</p></details>
+</section>
+</main>
+<footer>Test work orders and changes are synthetic. Industrial load values adapted from V E, Shin &amp; Cho (2021), <a href="https://doi.org/10.24432/C52G8C">UCI</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Dates, identifiers, packaging and timing errors are simulated. <a href="https://github.com/chenju0918-crypto/metertrace/blob/main/DATA_NOTICE.md">Data notice</a>.</footer>
+<script>
+'use strict';
+const examples = [
+  {
+    "name": "Field work order",
+    "number": "01",
+    "summary": "Replace interval meter MTR-9120 at Riverside Feeder 12",
+    "description": "Planned replacement of interval meter MTR-9120 serving NMI 6203394810 (Riverside Feeder 12 zone substation).\nOutgoing register: REG-K4. Incoming register: REG-K7.\nAuthorized field cutover recorded by crew lead: 2026-12-11T14:00:00+10:00.\nProposed standing-data register effective timestamp from MDM change request CR-8104: 2026-12-11T14:20:00+10:00.\nExpected window: 2026-12-11T13:15:00+10:00 to 2026-12-11T14:45:00+10:00 every 5 min\nInterval reads exported from the MDM are attached (MTR-9120_interval_reads.csv). Verify before releasing the settlement run.",
+    "source": "work-order-description.txt",
+    "attachment": "MTR-9120_interval_reads.csv",
+    "gate": "Hold",
+    "amount": "2.151 kWh",
+    "result": "4 of 18 readings disputed",
+    "task": "Create a new test work item. Verify it, try 14:10 and then Match 14:00. The preview changes. The saved decision stays blocked.",
+    "sample": ""
+  },
+  {
+    "name": "Missing readings",
+    "number": "02",
+    "summary": "Replace interval meter MTR-9120 at Riverside Feeder 12",
+    "description": "Planned replacement of interval meter MTR-9120 serving NMI 6203394810 (Riverside Feeder 12 zone substation).\nOutgoing register: REG-K4. Incoming register: REG-K7.\nAuthorized field cutover recorded by crew lead: 2026-12-11T14:00:00+10:00.\nProposed standing-data register effective timestamp from MDM change request CR-8104: 2026-12-11T14:20:00+10:00.\nExpected window: 2026-12-11T13:15:00+10:00 to 2026-12-11T14:45:00+10:00 every 5 min\nInterval reads exported from the MDM are attached (MTR-9120_interval_reads.csv). Verify before releasing the settlement run.",
+    "source": "work-order-description.txt",
+    "attachment": "MTR-9120_missing_window.csv",
+    "gate": "Hold",
+    "amount": "Unknown",
+    "result": "4 readings missing",
+    "task": "Create a second work item. Attach only the shorter file. The 14 remaining rows agree, but the 14:00–14:20 window is missing.",
+    "sample": "#missing"
+  },
+  {
+    "name": "Correct the time",
+    "number": "03",
+    "summary": "Replace interval meter MTR-9120 at Riverside Feeder 12",
+    "description": "Planned replacement of interval meter MTR-9120 serving NMI 6203394810 (Riverside Feeder 12 zone substation).\nOutgoing register: REG-K4. Incoming register: REG-K7.\nAuthorized field cutover recorded by crew lead: 2026-12-11T14:00:00+10:00.\nProposed standing-data register effective timestamp from MDM change request CR-8104: 2026-12-11T14:00:00+10:00.\nExpected window: 2026-12-11T13:15:00+10:00 to 2026-12-11T14:45:00+10:00 every 5 min\nInterval reads exported from the MDM are attached (MTR-9120_interval_reads.csv). Verify before releasing the settlement run.",
+    "source": "work-order-description-corrected.txt",
+    "attachment": "MTR-9120_interval_reads.csv",
+    "gate": "Clear",
+    "amount": "0.000 kWh",
+    "result": "18 of 18 readings match",
+    "task": "Return to the first work item. Keep its original attachment. Replace just the description, save and reload the work order. Re-verify against Jira to clear the stale decision.",
+    "sample": ""
+  },
+  {
+    "name": "Industrial load",
+    "number": "04",
+    "summary": "Meter replacement at the steel plant",
+    "description": "Industrial replay. Simulated work order for NMI 4102938471.\nOutgoing register: E1-OLD. Incoming register: E1-NEW.\nAuthorized field cutover: 2026-01-02T08:00:00+10:00\nProposed mapping: 2026-01-02T08:30:00+10:00\nExpected window: 2026-01-02T00:00:00+10:00 to 2026-01-03T00:00:00+10:00 every 15 min\nSimulated NEM12 channel with UCI steel energy data. For evaluation only.",
+    "source": "industrial-work-order.txt",
+    "attachment": "industrial-actual-profile.csv",
+    "gate": "Hold",
+    "amount": "75.210 kWh",
+    "result": "2 of 96 readings disputed",
+    "task": "Create a new issue and attach this single-channel NEM12 example. Verify and zoom to the cutover. The switch is simulated. Only the energy values come from the UCI steel plant dataset.",
+    "sample": "#industrial"
+  },
+  {
+    "name": "Half-hour file",
+    "number": "05",
+    "summary": "Replace interval meter MTR-4821",
+    "description": "Planned replacement of interval meter MTR-4821 serving NMI 6203394821 (test feeder).\nOutgoing register: REG-A1. Incoming register: REG-B2.\nAuthorized field cutover recorded by crew lead: 2026-12-11T12:25:00+10:00.\nProposed standing-data register effective timestamp from MDM change request CR-4821: 2026-12-11T12:30:00+10:00.\nExpected window: 2026-12-11T11:00:00+10:00 to 2026-12-11T14:00:00+10:00 every 30 min\nInterval reads exported from the MDM are attached (MTR-4821_half_hour.csv). Synthetic review exercise.",
+    "source": "split-work-order.txt",
+    "attachment": "MTR-4821_half_hour.csv",
+    "gate": "Hold",
+    "amount": "Unknown",
+    "result": "Switch inside one reading",
+    "task": "A 12:25 handover falls inside the 12:00–12:30 reading. The total of 2,411 Wh cannot establish the last five minutes. Try files A and B separately.",
+    "sample": null
+  },
+  {
+    "name": "Five minutes A",
+    "number": "06",
+    "summary": "Replace interval meter MTR-4821",
+    "description": "Planned replacement of interval meter MTR-4821 serving NMI 6203394821 (test feeder).\nOutgoing register: REG-A1. Incoming register: REG-B2.\nAuthorized field cutover recorded by crew lead: 2026-12-11T12:25:00+10:00.\nProposed standing-data register effective timestamp from MDM change request CR-4821: 2026-12-11T12:30:00+10:00.\nExpected window: 2026-12-11T11:00:00+10:00 to 2026-12-11T14:00:00+10:00 every 5 min\nInterval reads exported from the MDM are attached (MTR-4821_five_min_A.csv). Synthetic review exercise.",
+    "source": "split-work-order-A.txt",
+    "attachment": "MTR-4821_five_min_A.csv",
+    "gate": "Hold",
+    "amount": "411 Wh",
+    "result": "1 of 36 readings disputed",
+    "task": "Use a separate work item. The first 25 minutes contain 2,000 Wh. The remaining 411 Wh belong to the new register. Compare with B.",
+    "sample": null
+  },
+  {
+    "name": "Five minutes B",
+    "number": "07",
+    "summary": "Replace interval meter MTR-4821",
+    "description": "Planned replacement of interval meter MTR-4821 serving NMI 6203394821 (test feeder).\nOutgoing register: REG-A1. Incoming register: REG-B2.\nAuthorized field cutover recorded by crew lead: 2026-12-11T12:25:00+10:00.\nProposed standing-data register effective timestamp from MDM change request CR-4821: 2026-12-11T12:30:00+10:00.\nExpected window: 2026-12-11T11:00:00+10:00 to 2026-12-11T14:00:00+10:00 every 5 min\nInterval reads exported from the MDM are attached (MTR-4821_five_min_B.csv). Synthetic review exercise.",
+    "source": "split-work-order-B.txt",
+    "attachment": "MTR-4821_five_min_B.csv",
+    "gate": "Hold",
+    "amount": "911 Wh",
+    "result": "1 of 36 readings disputed",
+    "task": "Use a separate work item. The first 25 minutes contain 1,500 Wh. Every half-hour total agrees with A. The final five minutes contain 911 Wh.",
+    "sample": null
+  }
+];
+const byId = id => document.getElementById(id);
+function show(index) {
+ const data = examples[index];
+ for(const id of ['summary','description','task','result','amount']) byId(id).textContent = data[id];
+ byId('heading').textContent = data.name;
+ byId('gate').textContent = data.gate === 'Clear' ? 'Clear after recheck' : 'Hold';
+ byId('gate').classList.toggle('ok', data.gate === 'Clear');
+ byId('filename').textContent = data.attachment;
+ byId('file').href = data.attachment;
+ byId('plain').href = data.source;
+ byId('try').hidden = data.sample === null;
+ byId('try').href = 'https://chenju0918-crypto.github.io/metertrace/' + (data.sample || '');
+ byId('try').textContent = index === 2 ? 'Try Match 14:00 ↗' : 'Open sample ↗';
+ byId('message').textContent = '';
+ [...byId('choices').children].forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)));
+}
+examples.forEach((data,i)=>{
+ const el = document.createElement('button');
+ const n = document.createElement('span');
+ n.className = 'n'; n.textContent = data.number;
+ el.append(n,document.createTextNode(data.name));
+ el.addEventListener('click',()=>show(i));
+ byId('choices').append(el);
+});
+for(const button of document.querySelectorAll('[data-copy]')){
+ button.addEventListener('click',async()=>{
+  const field=button.dataset.copy;
+  const node=byId(field);
+  const original=node.textContent;
+  try {
+   await navigator.clipboard.writeText(original);
+   if(node.textContent===original) byId('message').textContent=field==='summary'?'Summary copied.':'Description copied.';
+  } catch {
+   if(node.textContent!==original) return;
+   const range=document.createRange();
+   range.selectNodeContents(node);
+   const selection=window.getSelection();
+   selection.removeAllRanges();
+   selection.addRange(range);
+   byId('message').textContent='Text selected. Use the Copy command on your device.';
+  }
+ });
+}
+if(examples.length)show(0);
+</script>
+</body>
+</html>
