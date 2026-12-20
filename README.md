@@ -81,7 +81,7 @@ MeterTrace surfaces that exact boundary discrepancy inside Jira Cloud and Rovo/M
 
 ---
 
-## Key Capabilities (`v2.3.0`)
+## Key Capabilities (`v2.4.0`)
 
 - **Build with context (`src/domain/workOrderExtractor.ts`, `src/services/workOrderContext.ts`)**: Reads the Jira issue as the current user (`summary`, ADF `description`, and CSV/TSV attachments `<= 512 KB`) and proposes meter/NMI, outgoing/incoming registers, authorized cutover, proposed standing-data timestamp, and interval reads with exact quoted source sentences. Missing inputs are flagged and left blank—never guessed or backfilled from sample data.
 - **Live-fingerprint workflow-enforced release gate (`jira:workflowValidator`, `src/releaseValidator.ts`)**: Attach *MeterTrace settlement release gate* to a release transition (e.g. *Release for settlement*). The validator reads the authoritative record directly from **Forge KVS** (never the user-editable issue property), verifies the live Jira issue's SHA-256 material fingerprint via `api.asApp().requestJira` to close the async trigger delivery window, and fails closed with exact defect counts (misassigned kWh, overlaps, gaps, duplicates, staleness, or insufficient evidence) and revision digest.
