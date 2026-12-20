@@ -1,5 +1,7 @@
 # MeterTrace Judge Kit
 
+[Copy each Jira test case or get the complete ZIP](https://chenju0918-crypto.github.io/metertrace/kit/).
+
 ## 1. First minute
 
 [Open the film's work order in a browser](https://chenju0918-crypto.github.io/metertrace/). No sign-in. The built-in test data stays in that tab. You can also [download it for offline use](../README.md#offline-replay).

@@ -33,4 +33,4 @@ A time change can turn the preview green. The user still needs to know that Jira
 
 ## Running the interaction tests
 
-With the root and frontend dependencies installed, run `npm run demo` then `npm run test:ui` from the repository root. The suite executes the compiled single-file sample, including its content policy, selected case, preview, save, correction, chart keyboard handling, zoom, missing rows, custom timestamps and invalid input.
+With the root and frontend dependencies installed, run `npm run demo` then `npm run test:ui` from the repository root. The suite executes the compiled single-file sample, including its content policy, selected case, preview, save, correction, chart keyboard handling, zoom, missing rows, custom timestamps and invalid input. The test guide also verifies all seven ticket descriptions, file links and the manual copy fallback.

@@ -173,3 +173,72 @@ test('axe DOM audit finds no serious or critical problems across four representa
     assert.equal(JSON.stringify(issues), '[]', name + ' ' + issues.join(' / '));
   }
 });
+
+test('judge guide links each visible example to the exact work order and a real export', async (t) => {
+  const file = (name) => readFileSync('../judge-kit/' + name, 'utf8').trim();
+  const dom = new JSDOM(file('index.html'), {
+    url: 'https://example.test/metertrace/kit/',
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+  });
+  t.after(() => dom.window.close());
+  const d = dom.window.document;
+  const options = d.querySelectorAll('#choices button');
+  assert.equal(options.length, 7);
+  const expected = ['2.151 kWh', 'Unknown', '0.000 kWh', '75.210 kWh', 'Unknown', '411 Wh', '911 Wh'];
+  const names = [
+    'MTR-9120_interval_reads.csv',
+    'MTR-9120_missing_window.csv',
+    'MTR-9120_interval_reads.csv',
+    'industrial-actual-profile.csv',
+    'MTR-4821_half_hour.csv',
+    'MTR-4821_five_min_A.csv',
+    'MTR-4821_five_min_B.csv',
+  ];
+  for (const [i, button] of [...options].entries()) {
+    button.click();
+    const plain = d.querySelector('#plain').getAttribute('href');
+    const name = d.querySelector('#file').getAttribute('href');
+    assert.equal(name, names[i]);
+    assert.ok(file(name).length > 0);
+    assert.equal(d.querySelector('#description').textContent, file(plain));
+    assert.equal(d.querySelector('#amount').textContent, expected[i]);
+    assert.equal(d.querySelectorAll('[aria-pressed="true"]').length, 1);
+    assert.equal(button.getAttribute('aria-pressed'), 'true');
+    assert.equal(d.querySelector('#try').hidden, i > 3);
+  }
+  assert.match(d.querySelector('meta[http-equiv]').content, /connect-src 'none'/);
+  assert.equal(d.querySelectorAll('link[href],script[src],iframe').length, 0);
+});
+
+test('judge guide copies only on request and selects visible text when clipboard access fails', async (t) => {
+  const copied = [];
+  const dom = new JSDOM(readFileSync('../judge-kit/index.html', 'utf8'), {
+    url: 'https://example.test/metertrace/kit/',
+    runScripts: 'dangerously',
+    beforeParse(w) {
+      Object.defineProperty(w.navigator, 'clipboard', {
+        value: {
+          writeText: async (message) => {
+            copied.push(message);
+          },
+        },
+        configurable: true,
+      });
+    },
+  });
+  t.after(() => dom.window.close());
+  const d = dom.window.document;
+  const copy = (name) => d.querySelector('[data-copy="' + name + '"]').click();
+  assert.deepEqual(copied, []);
+  copy('summary');
+  await settle();
+  assert.deepEqual(copied, [d.querySelector('#summary').textContent]);
+  assert.match(d.querySelector('[role=status]').textContent, /copied/);
+  delete dom.window.navigator.clipboard;
+  copy('description');
+  await settle();
+  assert.match(d.querySelector('[role=status]').textContent, /Text selected/);
+  assert.equal(dom.window.getSelection().toString(), d.querySelector('#description').textContent);
+  assert.equal(copied.length, 1);
+});
